@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-28
+
 ### Added
 
 - **Network observation (P2)** — `packages/net-observer` hooks `fetch` and `XMLHttpRequest` and
@@ -27,6 +29,9 @@ All notable changes to this project are documented here. The format follows
   several seconds per lookup, which outran the previous 10 s budget.
 - `config/default.json` gains a `net` block; `JS_RUNTIME_NET_MODE` and friends override it.
 - `trace-schema` accepts the two new event types.
+- README documents the passthrough trade-offs: the native `performance` object is restored
+  during a real-traffic run, and the demo budget rises to 30 s because resolving a
+  non-existent host can take several seconds per lookup.
 
 ## [1.0.0] - 2026-11-28
 
@@ -54,4 +59,6 @@ First public release.
 - Secrets are never merged into the JSON config; `loadConfig()` exposes only masked values.
 - `.env`, `config/local.json`, keys, certificates, and generated traces are git-ignored and asserted by tests.
 
+[Unreleased]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/jwcy-jy/js-runtime-lab/releases/tag/v1.0.0

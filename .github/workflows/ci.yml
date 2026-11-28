@@ -1,0 +1,49 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: node ${{ matrix.node }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Verify no secret path can be committed
+        run: node scripts/check-gitignore.mjs
+
+      - name: Unit tests
+        shell: bash
+        run: node --test tests/unit/*.test.mjs
+
+      - name: End-to-end demo
+        run: node scripts/run-demo.mjs
+
+      - name: Upload trace artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: traces-${{ matrix.os }}-node${{ matrix.node }}
+          path: |
+            traces/
+            reports/
+          if-no-files-found: ignore
+          retention-days: 7

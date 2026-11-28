@@ -1,5 +1,7 @@
 # js-runtime-lab
 
+[![ci](https://github.com/jwcy-jy/js-runtime-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/jwcy-jy/js-runtime-lab/actions/workflows/ci.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 An automated JS **environment-shimming laboratory**: run a browser-only JavaScript sample inside an
 isolated Node 22 child process, record every access it makes to `window` / `navigator` / `document` /
 `location` through a `Proxy` observer, turn the failures into a list of missing APIs, and only apply

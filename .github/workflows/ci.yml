@@ -34,8 +34,27 @@ jobs:
         shell: bash
         run: node --test tests/unit/*.test.mjs
 
-      - name: End-to-end demo
-        run: node scripts/run-demo.mjs
+      # The demo is the only end-to-end signal, so it must not be able to
+      # pass while the sandbox is broken. Windows runs the real Job Object
+      # path and must exit 0; Linux has no Job Object, so it exercises the
+      # degraded path and asserts that the degradation is what was reported.
+      - name: End-to-end demo (windows, real Job Object)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -o pipefail
+          node scripts/run-demo.mjs
+          echo '--- summary sandbox field ---'
+          node -e "const fs=require('fs'),p=require('path');const d='traces';const t=fs.readdirSync(d).sort().pop();const s=JSON.parse(fs.readFileSync(p.join(d,t,'summary.json'),'utf8'));console.log('sandbox='+s.sandbox,'status='+s.status);if(s.sandbox!=='job-object'){console.error('expected the real job-object sandbox on windows, got '+s.sandbox);process.exit(1)}"
+
+      - name: End-to-end demo (linux, degraded path)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -o pipefail
+          JLR_ALLOW_DEGRADED=1 node scripts/run-demo.mjs
+          echo '--- summary sandbox field ---'
+          node -e "const fs=require('fs'),p=require('path');const d='traces';const t=fs.readdirSync(d).sort().pop();const s=JSON.parse(fs.readFileSync(p.join(d,t,'summary.json'),'utf8'));console.log('sandbox='+s.sandbox,'status='+s.status);if(s.sandbox!=='unavailable'){console.error('expected the degraded path on linux, got sandbox='+s.sandbox);process.exit(1)}"
 
       - name: Upload trace artifacts on failure
         if: failure()

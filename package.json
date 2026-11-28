@@ -1,6 +1,6 @@
 {
   "name": "js-runtime-lab",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "Policy-checked sandbox for observing and re-hosting obfuscated JavaScript: Node 22 runtime host, proxy observer, trace recorder, REA gateway.",

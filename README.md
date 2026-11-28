@@ -25,13 +25,13 @@ but to produce an audit trail that says *why* each shim is needed and *who* appr
 
 - **Node.js 22 or newer** (`>=22`). The runtime host checks this and reports a friendly hint if it is not met.
 - No native build toolchain, no compiler, no database. The project has **zero runtime dependencies**.
-- Optional: a [REA](https://github.com/) gateway (`dsh-rea-mcp-lite`) if you want the binary / firmware
-  analysis chain. Everything else works without it.
+- Optional: a REA gateway (`dsh-rea-mcp-lite`) if you want the binary / firmware analysis chain.
+  Everything else works without it, and a missing gateway degrades to a printed hint rather than an error.
 
 ## Installation
 
 ```bash
-git clone https://github.com/<your-account>/js-runtime-lab.git
+git clone https://github.com/jwcy-jy/js-runtime-lab.git
 cd js-runtime-lab
 ```
 

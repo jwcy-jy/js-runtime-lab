@@ -1,0 +1,192 @@
+// Runtime Host 主服务: 接收任务，在 Windows Job Object 沙箱内执行样本，
+// 收集 trace 与结果，做超时/内存/并发/权限约束，归一化输出。
+//
+// 对应整改:
+//  D-02 进程树生命周期 -> 一律经 sandbox/runner.mjs 的 Job Object 执行，不再裸 spawn
+//  D-01a 环境变量泄露 -> 子进程只继承白名单环境变量，不再 {...process.env}
+//  D-01 安全边界 -> 默认启用 Node Permission Model，只开放必要读写路径
+//  D-11 追加写污染 -> trace 三件套改为整文件覆写
+//  D-14 并发失控 -> 进程内并发闸门 maxConcurrency
+
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runInSandbox, probeSandbox } from './sandbox/runner.mjs';
+import { loadConfig as loadResolvedConfig } from '../../../packages/config-loader/src/index.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CHILD = path.join(__dirname, 'child.mjs');
+const PROJECT_ROOT = path.resolve(__dirname, '../../..');
+const PROXY_OBSERVER = path.resolve(PROJECT_ROOT, 'packages/proxy-observer/src/index.mjs');
+
+// 子进程环境变量白名单: 只放行运行必需项，其余一概不传（修 D-01a）
+const ENV_ALLOW = [
+  'SystemRoot', 'SystemDrive', 'windir', 'TEMP', 'TMP', 'PATH',
+  'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS',
+  'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'COMSPEC', 'PATHEXT',
+];
+
+export function buildChildEnv(extra) {
+  const out = {};
+  for (const k of ENV_ALLOW) {
+    if (process.env[k] !== undefined) out[k] = process.env[k];
+  }
+  return Object.assign(out, extra || {});
+}
+
+// 并发闸门（修 D-14）
+let running = 0;
+const waiters = [];
+async function acquireSlot(limit) {
+  if (running < limit) { running++; return () => { running--; const w = waiters.shift(); if (w) w(); }; }
+  await new Promise((resolve) => waiters.push(resolve));
+  running++;
+  return () => { running--; const w = waiters.shift(); if (w) w(); };
+}
+
+/**
+ * 读取配置并把机器相关路径解析成实际值（Node 运行时、REA 网关）。
+ * 真正的解析逻辑在 packages/config-loader：仓库里不保留任何本机盘符路径。
+ * @param {string} [file] 配置文件路径
+ * @param {{ quiet?: boolean, localFile?: string }} [opts]
+ */
+export async function loadConfigFile(file, opts = {}) {
+  return loadResolvedConfig(file, { quiet: true, ...opts });
+}
+
+/** 组装 Node 子进程参数: Permission Model 白名单路径（修 D-01）。 */
+export function buildChildArgs({ sample, traceDir, cfg }) {
+  const rt = (cfg && cfg.runtime) || {};
+  const permission = rt.permissionModel !== false;
+  const args = [];
+  if (permission) {
+    args.push('--permission');
+    const readPaths = [PROJECT_ROOT, path.dirname(sample), traceDir];
+    for (const p of readPaths) args.push('--allow-fs-read=' + path.resolve(p));
+    args.push('--allow-fs-write=' + path.resolve(traceDir));
+    if (rt.allowChildProcess) args.push('--allow-child-process');
+  }
+  args.push(CHILD);
+  return args;
+}
+
+/**
+ * 运行单个任务。
+ * @returns {Promise<{taskId, status, summary, events, sandbox, exit_code, stderr}>}
+ */
+export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logger, cancelFile }) {
+  const log = logger || { info: () => {}, warn: console.error, error: console.error };
+  const rt = (cfg && cfg.runtime) || {};
+  const tr = (cfg && cfg.trace) || {};
+  const node = rt.node || process.execPath;
+  if (!node) {
+    throw new Error('[js-runtime-lab] no Node runtime resolved. Set JS_RUNTIME_NODE or runtime.node in config/local.json.');
+  }
+  const maxRuntimeMs = rt.maxRuntimeMs || 3000;
+  const maxEvents = tr.maxEvents || 10000;
+  const maxEventBytes = tr.maxEventBytes || 4096;
+  const maxConcurrency = rt.maxConcurrency || 2;
+  const memoryLimitMb = rt.maxMemoryMb || 0;
+  const activeProcessLimit = rt.maxProcesses || 0;
+
+  const eventsPath = path.join(traceDir, 'events.jsonl');
+  const summaryPath = path.join(traceDir, 'summary.json');
+  const resultPath = path.join(traceDir, 'result.json');
+  await mkdir(traceDir, { recursive: true });
+
+  const release = await acquireSlot(maxConcurrency);
+  try {
+    const started = Date.now();
+    const childEnv = buildChildEnv({
+      JRL_SAMPLE: path.resolve(sample),
+      JRL_ENV_VERSION: envVersion || 'v2',
+      JRL_PROXY_OBSERVER: PROXY_OBSERVER,
+      JRL_MAX_EVENTS: String(maxEvents),
+      JRL_MAX_EVENT_BYTES: String(maxEventBytes),
+      JRL_TRACE_DIR: path.resolve(traceDir),
+    });
+
+    const sandboxResult = await runInSandbox({
+      node,
+      args: buildChildArgs({ sample, traceDir, cfg }),
+      timeoutMs: maxRuntimeMs,
+      cancelFile,
+      memoryLimitMb,
+      activeProcessLimit,
+      env: childEnv,
+    });
+
+    const events = [];
+    let truncated = false;
+    let final = null;
+    for (const line of String(sandboxResult.stdout || '').split(/\r?\n/)) {
+      const s = line.trim();
+      if (!s) continue;
+      let obj;
+      try { obj = JSON.parse(s); } catch (_) { continue; }
+      if (obj.__result__) { final = obj; continue; }
+      if (events.length >= maxEvents) { truncated = true; continue; }
+      if (JSON.stringify(obj).length > maxEventBytes) { truncated = true; continue; }
+      events.push(obj);
+    }
+
+    let status;
+    if (sandboxResult.sandboxUnavailable) status = 'failed';
+    else if (sandboxResult.timedOut) status = 'timeout';
+    else if (sandboxResult.cancelled) status = 'cancelled';
+    else if (final && final.status === 'failed') status = 'failed';
+    else if (sandboxResult.exitCode !== 0 && !final) status = 'failed';
+    else status = (final && final.status) || 'completed';
+
+    const summary = {
+      task_id: taskId,
+      env_version: envVersion || 'v2',
+      started_at: started,
+      finished_at: Date.now(),
+      duration_ms: Date.now() - started,
+      exit_code: sandboxResult.exitCode,
+      status,
+      sandbox: sandboxResult.sandbox,
+      job_assigned: sandboxResult.jobAssigned,
+      pid: sandboxResult.pid,
+      timed_out: sandboxResult.timedOut,
+      cancelled: sandboxResult.cancelled,
+      total_events: events.length,
+      truncated: truncated || (final && final.truncated === true) || false,
+      missing_apis: Array.from(new Set(events.filter((e) => e.status === 'missing').map((e) => e.target + '.' + e.property))),
+      exceptions: events.filter((e) => e.type === 'exception').map((e) => e.details && e.details.message).filter(Boolean),
+      sandbox_read_error: sandboxResult.readError || '',
+    };
+
+    // 整文件覆写，避免多次运行累积污染（修 D-11）
+    await writeFile(eventsPath, events.map((e) => JSON.stringify(e)).join('\n') + (events.length ? '\n' : ''), 'utf8');
+    await writeFile(summaryPath, JSON.stringify(summary, null, 2) + '\n', 'utf8');
+    await writeFile(resultPath, JSON.stringify({
+      task_id: taskId,
+      status,
+      sandbox: sandboxResult.sandbox,
+      job_assigned: sandboxResult.jobAssigned,
+      exit_code: sandboxResult.exitCode,
+      timed_out: sandboxResult.timedOut,
+      cancelled: sandboxResult.cancelled,
+      stdout: final ? JSON.stringify(final) : '',
+      stderr: sandboxResult.stderr || '',
+      truncated: summary.truncated,
+      summary_path: summaryPath,
+      events_path: eventsPath,
+      error: sandboxResult.sandboxUnavailable ? sandboxResult.readError : (final && final.error) || null,
+    }, null, 2) + '\n', 'utf8');
+
+    log.info({ taskId, status, events: events.length, ms: summary.duration_ms, sandbox: sandboxResult.sandbox }, 'task done');
+    return {
+      taskId, status, summary, events,
+      sandbox: sandboxResult.sandbox,
+      exit_code: sandboxResult.exitCode,
+      stderr: sandboxResult.stderr || '',
+    };
+  } finally {
+    release();
+  }
+}
+
+export { probeSandbox };

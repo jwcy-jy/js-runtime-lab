@@ -1,0 +1,54 @@
+# Dependencies
+node_modules/
+dist/
+
+# Environment and secrets — .env* is ignored, the template is not
+.env
+.env.*
+!.env.example
+.npmrc
+
+# Keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+certs/
+
+# Local machine config (paths, ports, credentials — never commit)
+config/local.json
+config/mcp-state.json
+
+# Tokens captured during a run
+*.token
+*.secret
+secrets.json
+credentials.json
+
+# Generated artifacts
+data/
+traces/
+reports/
+logs/
+*.log
+*.dump
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local backups and scratch copies
+_backup/
+*.bak
+*.bak-*
+*.orig
+*.rej
+*~
+
+# Internal working notes (not part of the published project)
+docs/IMPROVEMENT-PLAN-SANDBOX-EXCLUDED.md
+/tmp/
+.tmp*
+

@@ -1,0 +1,68 @@
+// js-runtime-lab 子进程引导：加载 Proxy Observer，patch globalThis，执行样本，
+// 把 trace 事件与最终结果以 JSONL 写到 stdout。debug 日志走 stderr。
+
+import { pathToFileURL } from 'node:url';
+const SAMPLE = process.env.JRL_SAMPLE;
+const ENV_VERSION = process.env.JRL_ENV_VERSION || 'v2';
+const PROXY_OBSERVER = process.env.JRL_PROXY_OBSERVER;
+const MAX_EVENTS = Number(process.env.JRL_MAX_EVENTS || 10000);
+
+function debug(...a) { console.error('[child]', ...a); }
+
+function out(obj) { process.stdout.write(JSON.stringify(obj) + '\n'); }
+
+async function main() {
+  const started = Date.now();
+  try {
+    if (!SAMPLE) throw new Error('JRL_SAMPLE not set');
+    const { createObserver } = await import(pathToFileURL(PROXY_OBSERVER).href);
+    let count = 0;
+    let truncated = false;
+    const observer = createObserver({
+      envVersion: ENV_VERSION,
+      category: ENV_VERSION,
+      onEvent(ev) {
+        if (count >= MAX_EVENTS) { truncated = true; return; }
+        count++;
+        out(ev);
+      },
+    });
+    observer.globalThisPatch();
+
+    const mod = await import(pathToFileURL(SAMPLE).href);
+    let result;
+    if (typeof mod.default === 'function') {
+      result = await mod.default(observer.scope);
+    } else {
+      // 副作用脚本：执行结束即完成
+      result = undefined;
+    }
+
+    const finished = Date.now();
+    const final = {
+      __result__: true,
+      status: 'completed',
+      duration_ms: finished - started,
+      total_events: count,
+      truncated,
+      result: result === undefined ? null : result,
+    };
+    out(final);
+  } catch (e) {
+    debug('error', e && e.message);
+    const final = {
+      __result__: true,
+      status: 'failed',
+      duration_ms: Date.now() - started,
+      total_events: 0,
+      truncated: false,
+      error: (e && e.message) || String(e),
+      stack: (e && e.stack) || null,
+    };
+    out(final);
+    process.exitCode = 1;
+  }
+}
+
+main();
+

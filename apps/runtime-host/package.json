@@ -1,0 +1,10 @@
+{
+  "name": "@js-runtime-lab/runtime-host",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/index.mjs",
+  "dependencies": {
+    "@js-runtime-lab/proxy-observer": "workspace:*",
+    "@js-runtime-lab/env-core": "workspace:*"
+  }
+}

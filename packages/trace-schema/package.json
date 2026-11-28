@@ -1,0 +1,6 @@
+{
+  "name": "@js-runtime-lab/trace-schema",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/index.mjs"
+}

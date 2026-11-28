@@ -1,0 +1,6 @@
+{
+  "name": "@js-runtime-lab/policy-engine",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/index.mjs"
+}

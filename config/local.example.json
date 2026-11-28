@@ -1,0 +1,15 @@
+{
+  "_notes": [
+    "Copy this file to config/local.json to pin machine-specific values.",
+    "config/local.json is git-ignored and overrides config/default.json.",
+    "Use relative paths where possible: they resolve from the project root first, then the cwd.",
+    "Anything secret belongs in .env, not here."
+  ],
+  "runtime": {
+    "node": ""
+  },
+  "rea": {
+    "enabled": false,
+    "gatewayEntry": "./tools/dsh-rea-mcp-lite/src/proxy.mjs"
+  }
+}

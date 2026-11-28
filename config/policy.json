@@ -1,0 +1,23 @@
+{
+  "allow": [
+    "add_mock_property",
+    "add_mock_method",
+    "add_mock_object",
+    "add_test_fixture"
+  ],
+  "deny": [
+    "exec_system_command",
+    "read_arbitrary_file",
+    "network_egress"
+  ],
+  "loopLimit": 10000,
+  "reviewRequired": true,
+  "sensitiveKeys": [
+    "token",
+    "cookie",
+    "password",
+    "secret",
+    "authorization",
+    "api_key"
+  ]
+}

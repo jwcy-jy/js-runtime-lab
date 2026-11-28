@@ -1,0 +1,7 @@
+{
+  "name": "@js-runtime-lab/config-loader",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "src/index.mjs",
+  "description": "Resolve runtime paths from env vars with auto-detection; no hardcoded machine paths."
+}

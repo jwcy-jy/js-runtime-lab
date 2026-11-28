@@ -182,6 +182,16 @@ export function applyEnvOverrides(cfg) {
   cfg.trace.maxLogBytes = envInt('JS_RUNTIME_MAX_LOG_BYTES', cfg.trace.maxLogBytes);
 
   cfg.rea.enabled = envBool('REA_MCP_ENABLED', cfg.rea.enabled);
+
+  cfg.net = cfg.net || {};
+  if (process.env.JS_RUNTIME_NET_MODE) cfg.net.mode = String(process.env.JS_RUNTIME_NET_MODE).toLowerCase();
+  cfg.net.passthrough = envBool('JS_RUNTIME_NET_PASSTHROUGH', cfg.net.passthrough);
+  if (process.env.JS_RUNTIME_NET_ALLOW_HOSTS !== undefined && process.env.JS_RUNTIME_NET_ALLOW_HOSTS !== '') {
+    cfg.net.allowHosts = String(process.env.JS_RUNTIME_NET_ALLOW_HOSTS)
+      .split(',').map((s) => s.trim()).filter(Boolean);
+  }
+  cfg.net.maxRequests = envInt('JS_RUNTIME_NET_MAX_REQUESTS', cfg.net.maxRequests);
+  cfg.net.maxBodyBytes = envInt('JS_RUNTIME_NET_MAX_BODY_BYTES', cfg.net.maxBodyBytes);
   return cfg;
 }
 

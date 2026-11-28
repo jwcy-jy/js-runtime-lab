@@ -155,7 +155,9 @@ REA is reported as `available: false` and the rest of the pipeline keeps working
 
 All of these can be supplied through `.env` instead of the shell. Scalar overrides: `JS_RUNTIME_PORT`, `JS_RUNTIME_MAX_CONCURRENCY`, `JS_RUNTIME_MAX_RUNTIME_MS`,
 `JS_RUNTIME_MAX_MEMORY_MB`, `JS_RUNTIME_MAX_PROCESSES`, `JS_RUNTIME_MAX_TRACE_EVENTS`,
-`JS_RUNTIME_MAX_EVENT_BYTES`, `JS_RUNTIME_MAX_LOG_BYTES`, `REA_MCP_ENABLED`, `JS_RUNTIME_CONFIG_LOCAL`.
+`JS_RUNTIME_MAX_EVENT_BYTES`, `JS_RUNTIME_MAX_LOG_BYTES`, `JS_RUNTIME_NET_MODE`,
+`JS_RUNTIME_NET_PASSTHROUGH`, `JS_RUNTIME_NET_ALLOW_HOSTS`, `JS_RUNTIME_NET_MAX_REQUESTS`,
+`JS_RUNTIME_NET_MAX_BODY_BYTES`, `REA_MCP_ENABLED`, `JS_RUNTIME_CONFIG_LOCAL`.
 
 Defaults: concurrency 2, timeout 3000 ms, memory 128 MB, 10000 trace events, 4 KB per event,
 10 MB per task. `config/policy.json` allows four mock operations and denies `exec_system_command`,
@@ -193,6 +195,77 @@ matcher, so the same guarantee holds from the first commit onward.
 ```bash
 npm run check:gitignore
 ```
+## Network observation
+
+Sample code that tries to reach the network is recorded, not silently allowed and not silently
+broken. The layer hooks `fetch` and `XMLHttpRequest` and emits `network_request` /
+`network_response` events into the same trace as every other observation.
+
+```bash
+npm run net:observe                       # record + synthesise, nothing leaves the machine
+npm run net:observe -- --passthrough      # record + really send the request
+npm run net:block -- --allow=example.com  # record + deny every other host
+```
+
+| `net.mode` | what happens |
+|---|---|
+| `off` | no hook installed. Identical to pre-P2 behaviour, and the default. |
+| `observe` | every request is recorded. The sample receives a synthetic `200` with a small JSON body, so it keeps running instead of dying on a DNS error. Set `net.passthrough: true` to also send it for real. |
+| `block` | recorded, then checked against `net.allowHosts`. Rejected requests fail with `err.code === 'JRL_NET_BLOCKED'`, so the sample takes its own error branch. An empty allow list denies everything. |
+
+What a run prints:
+
+```
+[js-runtime-lab] net mode      : observe
+[js-runtime-lab] passthrough   : no (synthetic responses only)
+[js-runtime-lab] task status   : completed   sandbox: job-object   exit_code: 0
+[js-runtime-lab] events        : 9 total, 4 network requests
+
+  #   KIND           METHOD HOST                     PATH / STATUS
+  1   fetch          GET    api.example.com          /v1/config?app=jrl-demo   [synthetic 200]
+      headers x-client, accept
+  2   fetch          POST   collector.example.net    /v1/beacon   [synthetic 200]
+      body 56B  {"event":"demo","page":"/index.html","ts":1700000000000}
+      headers content-type
+
+[js-runtime-lab] distinct hosts: api.example.com, collector.example.net
+[js-runtime-lab] net stats     : requests=4 synthetic=4 passthrough=0 blocked=0 errors=0
+```
+
+Header values and bodies are redacted before they reach the trace. A header whose name contains
+one of `net.sensitiveKeys` is stored as `[REDACTED]`; a body containing one of them is replaced with
+`[REDACTED body <n>B]` so the shape stays visible and the value does not. Only the first
+`net.headerCountLimit` headers are kept and each value is cut at `net.headerValueLimit`.
+
+### Real traffic (`--passthrough`)
+
+`net.passthrough: true` makes the hook call the real `fetch` instead of answering synthetically, so
+you can see what a sample actually sends. Two things are worth knowing before you turn it on.
+
+First, the environment shim replaces `globalThis.performance` with a whitelisted `Proxy`. Node's
+`undici` calls `performance.markResourceTiming()` when a response body finishes, and the shim has no
+such method — a real `fetch` dies with `TypeError: markResourceTiming is not a function`. The
+net-observer therefore restores the native `performance` object for the duration of a passthrough
+run. The trade-off is that `performance.*` reads are no longer traced in that run; the synthetic
+path never touches `undici`, so it keeps the full trace.
+
+Second, passthrough needs a reachable target. The demo sample points at `api.example.com` and
+`collector.example.net`, which do not resolve; on a network whose resolver waits out the full
+timeout, each lookup can block for several seconds (`ENOTFOUND` after ~7.7 s on the machine this was
+written on). The demo raises `maxRuntimeMs` to 30 s when `--passthrough` is passed so the sample
+still finishes, and the three lookups then show up as `errors=3` with `transport: pending`. Point
+the sample at a host you control if you want to see completed real responses.
+
+### What this does not cover
+
+This is an observation point, not a network sandbox. It sees `globalThis.fetch` and
+`XMLHttpRequest` — the two entry points browser-targeted code normally uses. A sample that imports
+`node:http`, `node:net`, or `node:dns` directly bypasses it, and Node 22's permission model has no
+network flag to fall back on. `samples/authorized/net-probe.mjs` demonstrates exactly that: raw
+`net.connect` still reaches the outside world. Treat the trace as evidence of what a sample *tried*
+through the browser API surface, and keep the OS-level containment honest in the README's
+"Scope and intended use" section rather than assuming this layer closes it.
+
 ## Repository layout
 
 ```
@@ -206,6 +279,7 @@ packages/
   config-loader/     env + auto-detection path resolution, local overrides
   env-core/          V1/V2/V3 environment allow-lists
   proxy-observer/    Proxy-based trace collection
+  net-observer/      fetch / XMLHttpRequest hooks (observe and block modes)
   trace-schema/      hand-written schema checks + redact()
   policy-engine/     shim review (allow mock / deny system, file, network)
   adapters/          dsh-mcp / rea-v8-inspector / rea-gateway

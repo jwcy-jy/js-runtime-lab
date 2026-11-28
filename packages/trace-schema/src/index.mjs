@@ -2,7 +2,9 @@
 
 export const EVENT_TYPES = [
   "property_read", "property_write", "function_call",
-  "missing_api", "exception", "environment_check"
+  "missing_api", "exception", "environment_check",
+  // P2 网络观测（observe 模式下仅记录）
+  "network_request", "network_response"
 ];
 
 export const STATUS = ["observed", "missing", "blocked", "error"];

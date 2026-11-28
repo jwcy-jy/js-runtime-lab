@@ -19,6 +19,18 @@
     "maxEventBytes": 4096,
     "maxLogBytes": 10485760
   },
+  "net": {
+    "mode": "off",
+    "passthrough": false,
+    "allowHosts": [],
+    "maxRequests": 200,
+    "maxBodyBytes": 2048,
+    "syntheticStatus": 200,
+    "syntheticBody": "{\"ok\":true,\"source\":\"js-runtime-lab-net-observer\"}",
+    "headerCountLimit": 6,
+    "headerValueLimit": 120,
+    "sensitiveKeys": ["token", "cookie", "password", "secret", "authorization", "api_key"]
+  },
   "rea": {
     "enabled": false,
     "gatewayEntry": "",

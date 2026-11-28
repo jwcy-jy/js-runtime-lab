@@ -78,6 +78,7 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
   const log = logger || { info: () => {}, warn: console.error, error: console.error };
   const rt = (cfg && cfg.runtime) || {};
   const tr = (cfg && cfg.trace) || {};
+  const netCfg = (cfg && cfg.net) || {};
   const node = rt.node || process.execPath;
   if (!node) {
     throw new Error('[js-runtime-lab] no Node runtime resolved. Set JS_RUNTIME_NODE or runtime.node in config/local.json.');
@@ -104,6 +105,13 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       JRL_MAX_EVENTS: String(maxEvents),
       JRL_MAX_EVENT_BYTES: String(maxEventBytes),
       JRL_TRACE_DIR: path.resolve(traceDir),
+      // P2 网络观测：把配置翻译成子进程可读的环境变量
+      JRL_NET_MODE: String(netCfg.mode || 'off'),
+      JRL_NET_PASSTHROUGH: netCfg.passthrough === true ? '1' : '0',
+      JRL_NET_ALLOW_HOSTS: (netCfg.allowHosts || []).join(','),
+      JRL_NET_MAX_REQUESTS: String(netCfg.maxRequests || 200),
+      JRL_NET_MAX_BODY_BYTES: String(netCfg.maxBodyBytes || 2048),
+      JRL_NET_SENSITIVE: (netCfg.sensitiveKeys || []).join(','),
     });
 
     const sandboxResult = await runInSandbox({
@@ -156,6 +164,8 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       missing_apis: Array.from(new Set(events.filter((e) => e.status === 'missing').map((e) => e.target + '.' + e.property))),
       exceptions: events.filter((e) => e.type === 'exception').map((e) => e.details && e.details.message).filter(Boolean),
       sandbox_read_error: sandboxResult.readError || '',
+      net: (final && final.net) || null,
+      net_requests: (final && final.net && final.net.requests) || 0,
     };
 
     // 整文件覆写，避免多次运行累积污染（修 D-11）
@@ -175,6 +185,7 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       summary_path: summaryPath,
       events_path: eventsPath,
       error: sandboxResult.sandboxUnavailable ? sandboxResult.readError : (final && final.error) || null,
+      net: (final && final.net) || null,
     }, null, 2) + '\n', 'utf8');
 
     log.info({ taskId, status, events: events.length, ms: summary.duration_ms, sandbox: sandboxResult.sandbox }, 'task done');

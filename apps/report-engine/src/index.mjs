@@ -28,6 +28,23 @@ export async function renderReport({ taskId, summary, analysis, outDir }) {
   for (const r of analysis.recommendations) {
     L.push('- ' + r.target + '.' + r.property + ' 到 ' + r.action + '（风险 ' + r.risk + '，需验证 ' + (r.requires_validation ? '是' : '否') + '）');
   }
+  const net = summary.net;
+  if (net && net.mode && net.mode !== 'off') {
+    L.push('');
+    L.push('## 网络观测（P2）');
+    L.push('');
+    L.push('- 模式：' + net.mode + (net.passthrough ? '（真发包）' : '（合成响应，未真发包）'));
+    L.push('- 出站请求：' + net.requests + ' 次');
+    L.push('- 合成响应：' + net.synthesized + '，真发出去：' + net.passedThrough + '，被拒：' + net.blocked + '，错误：' + net.errors);
+    if (net.truncated) L.push('- ⚠ 请求数超过 maxRequests，后续记录被截断。');
+    if (net.hosts && net.hosts.length) {
+      L.push('- 目标主机：');
+      for (const h of net.hosts) L.push('  - ' + h);
+    } else {
+      L.push('- 目标主机：_无出站请求_');
+    }
+  }
+
   const out = outDir + '/report-' + taskId + '.md';
   await writeFile(out, L.join('\n') + '\n', 'utf8');
   return out;

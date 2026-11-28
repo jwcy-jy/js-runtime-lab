@@ -1,0 +1,8 @@
+{
+  "name": "@js-runtime-lab/net-observer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.mjs",
+  "description": "Network observation layer: hooks fetch and XMLHttpRequest, records egress without changing the sample result."
+}

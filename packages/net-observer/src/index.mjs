@@ -1,0 +1,493 @@
+// js-runtime-lab 网络观测层（P2 / stage 1）
+//
+// 目标：把样本发出的 fetch / XMLHttpRequest 全部记录下来，同时尽量不改变样本的执行结果。
+//
+// 模式（config.net.mode）：
+//   off      不安装 hook，行为与 P1 一致。
+//   observe  记录每一次出站请求。默认不真的发包：直接返回一个受控的合成响应，
+//            样本因此不会因为断网而抛错，能继续往下跑，你能看到它的完整请求序列。
+//            若显式设置 net.passthrough=true，则记录后交给真正的 fetch 发出去。
+//   block     记录 + 按 allowHosts 决策（数组为空表示全拒）。未放行的请求以网络错误返回，
+//            样本会走它自己的错误分支 —— 这是第二步要观察的东西。
+//
+// 诚实边界：这一层只覆盖走 globalThis.fetch / XMLHttpRequest 的代码。
+// 直接 import('node:http') / node:net / node:dns 的样本会绕过它；Node 22 的 permission
+// model 也没有网络开关。所以它是观测点，不是安全边界。
+
+import { Buffer } from 'node:buffer';
+import { performance as nativePerformance } from 'node:perf_hooks';
+
+export const NET_MODES = ['off', 'observe', 'block'];
+
+const DEFAULT_CONFIG = {
+  mode: 'observe',
+  passthrough: false,
+  allowHosts: [],
+  maxRequests: 200,
+  maxBodyBytes: 2048,
+  syntheticStatus: 200,
+  syntheticBody: '{"ok":true,"source":"js-runtime-lab-net-observer"}',
+  sensitiveKeys: [],
+  headerValueLimit: 120,
+  headerCountLimit: 6,
+};
+
+function headerObject(h) {
+  const out = {};
+  if (!h) return out;
+  if (typeof h.forEach === 'function' && typeof h.get === 'function') {
+    try { h.forEach((v, k) => { out[String(k)] = String(v); }); return out; } catch (_) {}
+  }
+  if (Array.isArray(h)) {
+    for (const pair of h) {
+      if (pair && pair.length === 2) out[String(pair[0])] = String(pair[1]);
+    }
+    return out;
+  }
+  if (typeof h === 'object') {
+    for (const k of Object.keys(h)) out[String(k)] = String(h[k]);
+  }
+  return out;
+}
+
+function bodyInfo(body) {
+  if (body === undefined || body === null) return { bytes: 0, text: '' };
+  try {
+    if (typeof body === 'string') return { bytes: Buffer.byteLength(body), text: body };
+    if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+      const s = body.toString();
+      return { bytes: Buffer.byteLength(s), text: s };
+    }
+    if (body instanceof ArrayBuffer) return { bytes: body.byteLength, text: '[binary ArrayBuffer]' };
+    if (ArrayBuffer.isView(body)) return { bytes: body.byteLength, text: '[binary ' + body.constructor.name + ']' };
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      let n = 0;
+      try { for (const _k of body.keys()) n++; } catch (_) {}
+      return { bytes: 0, text: '[FormData fields=' + n + ']' };
+    }
+    if (typeof Blob !== 'undefined' && body instanceof Blob) {
+      return { bytes: body.size, text: '[Blob ' + (body.type || 'unknown') + ']' };
+    }
+    const s = String(body);
+    return { bytes: Buffer.byteLength(s), text: s };
+  } catch (e) {
+    return { bytes: 0, text: '[unreadable body: ' + ((e && e.message) || 'unknown') + ']' };
+  }
+}
+
+function safeUrl(raw) {
+  const s = String(raw);
+  try {
+    const u = new URL(s, 'http://localhost/');
+    return { url: u.href, host: u.host, protocol: u.protocol, path: u.pathname + u.search };
+  } catch (_) {
+    return { url: s, host: '', protocol: '', path: s };
+  }
+}
+
+// 在不破坏原 Proxy 观测的前提下，给 window / self 叠一层额外属性。
+// 否则 window.fetch 会先撞上 env-core 的白名单判定，直接返回 undefined。
+function layerWith(obj, extra) {
+  return new Proxy(obj, {
+    get(t, p, r) { if (p in extra) return extra[p]; return Reflect.get(t, p, r); },
+    set(t, p, v, r) { if (p in extra) { extra[p] = v; return true; } return Reflect.set(t, p, v, r); },
+    has(t, p) { return p in extra || Reflect.has(t, p); },
+  });
+}
+
+export function installNetObserver(opts) {
+  const o = opts || {};
+  const cfg = Object.assign({}, DEFAULT_CONFIG, o.config || {});
+  const emit = typeof o.emit === 'function' ? o.emit : function () {};
+  const log = typeof o.log === 'function' ? o.log : function () {};
+
+  const mode = String(cfg.mode || 'observe').toLowerCase();
+  if (mode === 'off') {
+    return { installed: false, mode: 'off', uninstall() {}, stats: emptyStats('off') };
+  }
+
+  const allowHosts = (cfg.allowHosts || []).map((s) => String(s).toLowerCase());
+  const sensitive = (cfg.sensitiveKeys || []).map((s) => String(s).toLowerCase());
+  const maxRequests = Math.max(1, Number(cfg.maxRequests) || 200);
+  const maxBodyBytes = Math.max(16, Number(cfg.maxBodyBytes) || 2048);
+
+  // 真发包时必须把原生 performance 还给 undici。
+  // 环境垫片把 globalThis.performance 换成了白名单 Proxy，而 undici 在响应结束时
+  // 会调用 performance.markResourceTiming() —— 假对象没有这个方法，真 fetch 直接崩：
+  //   TypeError: markResourceTiming is not a function
+  // 所以 passthrough 模式下让原生 performance 覆盖垫片，代价是这一轮不再记录
+  // performance.* 的读取事件。合成响应不碰 undici，因此不受影响。
+  const originalPerformance = globalThis.performance;
+  const restoreNativePerformance = cfg.passthrough === true;
+  if (restoreNativePerformance) {
+    try {
+      Object.defineProperty(globalThis, 'performance', {
+        value: nativePerformance, configurable: true, writable: true, enumerable: true,
+      });
+    } catch (_) {}
+  }
+
+  const stats = {
+    mode,
+    passthrough: cfg.passthrough === true,
+    requests: 0,
+    blocked: 0,
+    synthesized: 0,
+    passedThrough: 0,
+    errors: 0,
+    truncated: false,
+    nativePerformance: restoreNativePerformance,
+    hosts: [],
+  };
+  const hostSet = new Set();
+
+  const hadFetch = typeof globalThis.fetch === 'function';
+  const hadXHR = typeof globalThis.XMLHttpRequest === 'function';
+  const originalFetch = hadFetch ? globalThis.fetch : null;
+  const originalXHR = hadXHR ? globalThis.XMLHttpRequest : null;
+
+  function hostAllowed(host) {
+    if (!allowHosts.length) return false;
+    const h = String(host || '').toLowerCase();
+    const bare = h.split(':')[0];
+    for (const a of allowHosts) {
+      if (h === a || bare === a) return true;
+      if (h.endsWith('.' + a) || bare.endsWith('.' + a)) return true;
+    }
+    return false;
+  }
+
+  function isSensitiveName(name) {
+    const n = String(name).toLowerCase();
+    for (const k of sensitive) { if (n.indexOf(k) >= 0) return true; }
+    return false;
+  }
+
+  function isSensitiveText(text) {
+    const t = String(text).toLowerCase();
+    for (const k of sensitive) { if (t.indexOf(k) >= 0) return true; }
+    return false;
+  }
+
+  function cleanHeaders(raw) {
+    const obj = headerObject(raw);
+    const names = Object.keys(obj);
+    const out = {};
+    let kept = 0;
+    for (const name of names) {
+      if (kept >= cfg.headerCountLimit) break;
+      const value = isSensitiveName(name) ? '[REDACTED]' : String(obj[name]).slice(0, cfg.headerValueLimit);
+      out[name] = value;
+      kept++;
+    }
+    return { names: names.slice(0, cfg.headerCountLimit), map: out };
+  }
+
+  function previewBody(text, bytes) {
+    if (!text) return '';
+    if (isSensitiveText(text)) return '[REDACTED body ' + bytes + 'B]';
+    const limit = Math.min(maxBodyBytes, 512);
+    return text.length > limit ? text.slice(0, limit) + '...(truncated)' : text;
+  }
+
+  function describe(input, init, kind) {
+    const initObj = init || {};
+    const isReq = input && typeof input === 'object' && typeof input.url === 'string';
+    const rawUrl = typeof input === 'string' ? input : (isReq ? input.url : String(input));
+    const u = safeUrl(rawUrl);
+    const method = String(initObj.method || (isReq && input.method) || 'GET').toUpperCase();
+    const rawHeaders = initObj.headers !== undefined ? initObj.headers : (isReq ? input.headers : null);
+    const headers = cleanHeaders(rawHeaders);
+    const bi = bodyInfo(initObj.body);
+    return {
+      kind,
+      method,
+      url: u.url.length > 300 ? u.url.slice(0, 300) + '...' : u.url,
+      host: u.host,
+      header_names: headers.names,
+      headers: headers.map,
+      body_bytes: bi.bytes,
+      body_preview: previewBody(bi.text, bi.bytes),
+    };
+  }
+
+  function record(rec, phase, extra) {
+    const d = {
+      mode,
+      kind: rec.kind,
+      method: rec.method,
+      url: rec.url,
+      host: rec.host,
+      header_names: rec.header_names,
+      headers: rec.headers,
+      body_bytes: rec.body_bytes,
+    };
+    if (rec.body_preview) d.body_preview = rec.body_preview;
+    if (extra) { for (const k of Object.keys(extra)) d[k] = extra[k]; }
+    emit(rec.kind, rec.method + ' ' + rec.url, phase, extra && extra.blocked ? 'blocked' : 'observed', d);
+  }
+
+  function shouldRecord() {
+    if (stats.requests > maxRequests) { stats.truncated = true; return false; }
+    return true;
+  }
+
+  function bumpHost(host) {
+    if (host && !hostSet.has(host)) { hostSet.add(host); stats.hosts.push(host); }
+  }
+
+  function synthBodyFor(method, status) {
+    if (method === 'HEAD') return null;
+    if (status === 204 || status === 205 || status === 304) return null;
+    return cfg.syntheticBody;
+  }
+
+  function makeSyntheticResponse(rec) {
+    const status = Number(cfg.syntheticStatus) || 200;
+    const headers = new Headers();
+    headers.set('content-type', 'application/json');
+    headers.set('x-jrl-net', 'synthesized');
+    headers.set('x-jrl-net-mode', mode);
+    return new Response(synthBodyFor(rec.method, status), { status, statusText: 'OK', headers });
+  }
+
+  function blockError(rec) {
+    const err = new TypeError('fetch failed: blocked by net policy');
+    err.code = 'JRL_NET_BLOCKED';
+    err.cause = new Error('host "' + (rec.host || '(unknown)') + '" is not in net.allowHosts');
+    return err;
+  }
+
+  // ---------------- fetch ----------------
+  async function hookedFetch(input, init) {
+    const rec = describe(input, init, 'fetch');
+    const started = Date.now();
+    const allowed = mode === 'block' ? hostAllowed(rec.host) : true;
+    const willRecord = shouldRecord();
+    stats.requests++;
+    bumpHost(rec.host);
+
+    if (willRecord) {
+      record(rec, 'network_request', { transport: allowed ? 'pending' : 'denied', allowed });
+      log('[net] ' + rec.method + ' ' + rec.url + '  mode=' + mode + ' host=' + (rec.host || '-') +
+        ' body=' + rec.body_bytes + 'B');
+    }
+
+    if (!allowed) {
+      stats.blocked++;
+      if (willRecord) {
+        record(rec, 'network_response', { transport: 'denied', blocked: true, status_code: 0, duration_ms: Date.now() - started });
+      }
+      log('[net] BLOCKED ' + rec.method + ' ' + rec.url + '  (host not in allowHosts)');
+      throw blockError(rec);
+    }
+
+    if (cfg.passthrough === true && originalFetch) {
+      try {
+        const res = await originalFetch.call(globalThis, input, init);
+        stats.passedThrough++;
+        if (willRecord) record(rec, 'network_response', { transport: 'passthrough', status_code: res.status, duration_ms: Date.now() - started });
+        return res;
+      } catch (e) {
+        stats.errors++;
+        if (willRecord) record(rec, 'network_response', { transport: 'passthrough', status_code: 0, error: (e && e.code) || 'NETWORK_ERROR', duration_ms: Date.now() - started });
+        throw e;
+      }
+    }
+
+    const res = makeSyntheticResponse(rec);
+    stats.synthesized++;
+    if (willRecord) record(rec, 'network_response', { transport: 'synthetic', status_code: res.status, duration_ms: Date.now() - started });
+    log('[net] ' + rec.method + ' ' + rec.url + '  -> synthesized ' + res.status + ' (not sent)');
+    return res;
+  }
+
+  // ---------------- XMLHttpRequest ----------------
+  function makeXHRClass() {
+    return class XMLHttpRequest {
+      constructor() {
+        this.readyState = 0;
+        this.status = 0;
+        this.statusText = '';
+        this.responseText = '';
+        this.response = '';
+        this.responseType = '';
+        this.responseURL = '';
+        this.timeout = 0;
+        this.withCredentials = false;
+        this.onreadystatechange = null;
+        this.onload = null;
+        this.onerror = null;
+        this.onloadend = null;
+        this.onabort = null;
+        this.onprogress = null;
+        this.upload = { addEventListener() {}, removeEventListener() {} };
+        this._listeners = Object.create(null);
+        this._headers = {};
+        this._method = 'GET';
+        this._url = '';
+        this._sent = false;
+        this._aborted = false;
+        this._respHeaders = '';
+        this._respMap = Object.create(null);
+      }
+
+      addEventListener(type, fn) {
+        if (typeof fn !== 'function') return;
+        const list = this._listeners[type] || (this._listeners[type] = []);
+        list.push(fn);
+      }
+
+      removeEventListener(type, fn) {
+        const list = this._listeners[type];
+        if (!list) return;
+        const i = list.indexOf(fn);
+        if (i >= 0) list.splice(i, 1);
+      }
+
+      _fire(type) {
+        const ev = { type, target: this, currentTarget: this, loaded: 0, total: 0, lengthComputable: false };
+        const handler = this['on' + type];
+        if (typeof handler === 'function') {
+          try { handler.call(this, ev); } catch (e) { log('[net] xhr on' + type + ' threw: ' + ((e && e.message) || e)); }
+        }
+        const list = (this._listeners[type] || []).slice();
+        for (const fn of list) {
+          try { fn.call(this, ev); } catch (e) { log('[net] xhr listener threw: ' + ((e && e.message) || e)); }
+        }
+      }
+
+      _setReadyState(n) {
+        if (this.readyState === n) return;
+        this.readyState = n;
+        this._fire('readystatechange');
+      }
+
+      open(method, url) {
+        this._method = String(method || 'GET').toUpperCase();
+        this._url = String(url);
+        this._sent = false;
+        this._setReadyState(1);
+      }
+
+      setRequestHeader(k, v) { this._headers[String(k)] = String(v); }
+
+      getAllResponseHeaders() { return this._respHeaders; }
+
+      getResponseHeader(name) {
+        const v = this._respMap[String(name).toLowerCase()];
+        return v === undefined ? null : v;
+      }
+
+      overrideMimeType() {}
+
+      abort() {
+        this._aborted = true;
+        if (!this._sent) return;
+        this.status = 0;
+        this._setReadyState(4);
+        this._fire('abort');
+        this._fire('loadend');
+      }
+
+      send(body) {
+        if (this._sent) return;
+        this._sent = true;
+        const rec = describe({ url: this._url, method: this._method, headers: this._headers }, { body }, 'XMLHttpRequest');
+        const started = Date.now();
+        const allowed = mode === 'block' ? hostAllowed(rec.host) : true;
+        const willRecord = shouldRecord();
+        stats.requests++;
+        bumpHost(rec.host);
+
+        if (willRecord) {
+          record(rec, 'network_request', { transport: allowed ? 'pending' : 'denied', allowed });
+          log('[net] XHR ' + rec.method + ' ' + rec.url + '  mode=' + mode + ' host=' + (rec.host || '-') +
+            ' body=' + rec.body_bytes + 'B');
+        }
+
+        const finish = () => {
+          if (this._aborted) return;
+          if (!allowed) {
+            stats.blocked++;
+            this.status = 0;
+            this.statusText = '';
+            if (willRecord) record(rec, 'network_response', { transport: 'denied', blocked: true, status_code: 0, duration_ms: Date.now() - started });
+            log('[net] BLOCKED XHR ' + this._method + ' ' + this._url + '  (host not in allowHosts)');
+            this._setReadyState(4);
+            this._fire('error');
+            this._fire('loadend');
+            return;
+          }
+          const status = Number(cfg.syntheticStatus) || 200;
+          const text = synthBodyFor(this._method, status) || '';
+          this.status = status;
+          this.statusText = 'OK';
+          this.responseURL = rec.url;
+          this._respMap['content-type'] = 'application/json';
+          this._respMap['x-jrl-net'] = 'synthesized';
+          this._respHeaders = 'content-type: application/json\r\nx-jrl-net: synthesized\r\n';
+          stats.synthesized++;
+          if (willRecord) record(rec, 'network_response', { transport: 'synthetic', status_code: status, duration_ms: Date.now() - started });
+          this._setReadyState(2);
+          this._setReadyState(3);
+          this.responseText = text;
+          if (this.responseType === 'json') {
+            try { this.response = JSON.parse(text); } catch (_) { this.response = null; }
+          } else {
+            this.response = text;
+          }
+          this._setReadyState(4);
+          log('[net] XHR ' + this._method + ' ' + this._url + '  -> synthesized ' + status + ' (not sent)');
+          this._fire('load');
+          this._fire('loadend');
+        };
+        setTimeout(finish, 0);
+      }
+    };
+  }
+
+  const XHRClass = makeXHRClass();
+
+  Object.defineProperty(globalThis, 'fetch', { value: hookedFetch, configurable: true, writable: true, enumerable: true });
+  Object.defineProperty(globalThis, 'XMLHttpRequest', { value: XHRClass, configurable: true, writable: true, enumerable: true });
+
+  // 让 window.fetch / window.XMLHttpRequest 也能取到（env-core 的白名单里没有这两个名字，
+  // 所以用叠层 Proxy 直通，不改 env-core 的版本定义）。
+  const extraWindow = { fetch: hookedFetch, XMLHttpRequest: XHRClass };
+  const windowRef = globalThis.window;
+  if (windowRef) {
+    const layered = layerWith(windowRef, extraWindow);
+    try { Object.defineProperty(globalThis, 'window', { value: layered, configurable: true, writable: true, enumerable: true }); } catch (_) {}
+    try { Object.defineProperty(globalThis, 'self', { value: layered, configurable: true, writable: true, enumerable: true }); } catch (_) {}
+  }
+
+  return {
+    installed: true,
+    mode,
+    stats,
+    uninstall() {
+      try {
+        if (hadFetch) globalThis.fetch = originalFetch; else delete globalThis.fetch;
+      } catch (_) {}
+      try {
+        if (hadXHR) globalThis.XMLHttpRequest = originalXHR; else delete globalThis.XMLHttpRequest;
+      } catch (_) {}
+      if (restoreNativePerformance) {
+        try {
+          Object.defineProperty(globalThis, 'performance', {
+            value: originalPerformance, configurable: true, writable: true, enumerable: true,
+          });
+        } catch (_) {}
+      }
+      if (windowRef) {
+        try { Object.defineProperty(globalThis, 'window', { value: windowRef, configurable: true, writable: true, enumerable: true }); } catch (_) {}
+        try { Object.defineProperty(globalThis, 'self', { value: windowRef, configurable: true, writable: true, enumerable: true }); } catch (_) {}
+      }
+    },
+  };
+}
+
+function emptyStats(mode) {
+  return { mode, passthrough: false, requests: 0, blocked: 0, synthesized: 0, passedThrough: 0, errors: 0, truncated: false, hosts: [] };
+}

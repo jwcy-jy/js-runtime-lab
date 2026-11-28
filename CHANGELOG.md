@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Network observation (P2)** — `packages/net-observer` hooks `fetch` and `XMLHttpRequest` and
+  emits `network_request` / `network_response` trace events.
+  - `net.mode: observe` records every request and answers with a synthetic response, so a sample
+    keeps running instead of dying on a DNS error. `net.passthrough: true` also sends it for real.
+  - `net.mode: block` records, then allows only `net.allowHosts`; everything else fails with
+    `err.code === 'JRL_NET_BLOCKED'` so the sample takes its own error path.
+  - Header names matching `net.sensitiveKeys` and bodies containing them are redacted before they
+    reach the trace. `off` remains the default.
+  - `npm run net:observe` / `npm run net:block`, plus `samples/authorized/net-fetch-probe.mjs`.
+  - Reports gain a "网络观测" section with request counts, transports, and target hosts.
+
+### Changed
+- `--passthrough` now restores the native `performance` object while it is active. Without it, a
+  real `fetch` crashed inside `undici` with `TypeError: markResourceTiming is not a function`,
+  because the environment shim replaces `performance` with a whitelisted proxy.
+- The passthrough demo raises `maxRuntimeMs` to 30 s. Resolving a non-existent host can take
+  several seconds per lookup, which outran the previous 10 s budget.
+- `config/default.json` gains a `net` block; `JS_RUNTIME_NET_MODE` and friends override it.
+- `trace-schema` accepts the two new event types.
+
 ## [1.0.0] - 2026-11-28
 
 First public release.

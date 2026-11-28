@@ -1,3 +1,4 @@
+// BENIGN TEST FIXTURE - defensive sandbox regression sample. Attempts are expected to be DENIED. Scope: ./README.md
 // 授权样本：只发两类出站请求，用来验证 P2 网络观测层是否真的看得见。
 // 不发真实敏感数据，也不依赖外网 —— observe 模式下请求根本不会被发出去。
 export default async function run() {

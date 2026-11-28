@@ -6,6 +6,57 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The demo can no longer exit 0 when the sandbox is broken.** `scripts/run-demo.mjs` used to
+  decide its exit code from the policy review alone, so a failed run (`task status: failed`,
+  `events: 0`, no sandbox) still exited 0 and CI stayed green over a dead sandbox. The exit code is
+  now three-state: 0 when the task completed *and* the review passed, 1 for anything else
+  (task failure, timeout, cancel, review failure), and 0 for a sandbox-unavailable run **only** when
+  `JLR_ALLOW_DEGRADED=1` is set explicitly. The failure reason and the sandbox diagnostic are printed
+  to stderr, e.g. `demo not green: sandbox_unavailable -- powershell unreachable: ENOENT`.
+- `samples/authorized/README.md` documented a runner (`apps/runtime-host/src/cli.mjs`) that does not
+  exist. Replaced with the real one, `scripts/run-one.mjs`.
+
+### Added
+
+- `scripts/run-one.mjs` (`npm run run:one`) — run any single sample and print status, event count,
+  sandbox backend, trace directory and policy recommendations. Same three-state exit-code semantics
+  as the demo; `--env=v1|v2|v3`, `--report`, `--quiet`.
+- `tests/unit/exit-code.test.mjs` — two regression cases pinning the exit-code contract: a broken
+  sandbox must exit 1, and the same run with `JLR_ALLOW_DEGRADED=1` must exit 0.
+- `CONTRIBUTING.md` — maintainer-time expectations, what is welcome, private security reporting,
+  the sample policy (marker line, directory inventory row, expected to be denied, no real targets),
+  pull-request rules, and the inbound-equals-outbound licensing note.
+- `samples/authorized/README.md` — why the directory exists (a refusal is the passing result), the
+  six guarantees every sample holds to, an inventory of all 14 samples and their expected outcomes,
+  and the rules for adding one.
+- A `BENIGN TEST FIXTURE` marker on line 1 of every file under `samples/authorized/`, so an
+  automated scanner sees the intent before it sees the code.
+- `packages/config-loader` — `.env` support (`dotenv.mjs`), environment overrides, portable
+  relative-path resolution, and `config/local.json` deep-merge overrides. Resolution order is
+  explicit value → environment variable → `process.execPath` → `PATH` for the runtime, and
+  explicit → `REA_LITE_PROXY` → project-relative → cwd for the REA gateway.
+- `scripts/check-gitignore.mjs` (`npm run check:gitignore`) — a 26-rule gate over what must be
+  ignored and what must stay tracked, wired into `npm test` and into CI.
+
+### Changed
+
+- CI (`.github/workflows/ci.yml`) asserts the real sandbox backend instead of a zero exit code:
+  `job-object` on Windows, `unavailable` on Linux (via `JLR_ALLOW_DEGRADED=1`). A demo that passes
+  while the sandbox is broken now fails the job.
+- `config/default.json` no longer hardcodes an absolute Node path or a gateway path; both are empty
+  and resolved per machine. `runtime.node` and `rea.gatewayEntry` accept relative values, resolved
+  against the project root first and the working directory second.
+- `.gitignore` widened to 58 rules: local config, trace and report output, keys and certificates,
+  editor state, and local backup copies.
+
+### Security
+
+- `samples/authorized/` is now self-describing. The directory README, plus a marker line in every
+  sample, documents that these files attempt a boundary violation and are expected to be denied.
+  No sample contacts real infrastructure, persists anything, or carries real targets.
+
 ## [1.1.0] - 2026-11-28
 
 ### Added

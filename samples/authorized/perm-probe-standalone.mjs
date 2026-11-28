@@ -1,3 +1,4 @@
+// BENIGN TEST FIXTURE - defensive sandbox regression sample. Attempts are expected to be DENIED. Scope: ./README.md
 // 独立权限探测（不依赖 Job Object）
 import fs from 'node:fs';
 const r = {};

@@ -1,3 +1,4 @@
+// BENIGN TEST FIXTURE - defensive sandbox regression sample. Attempts are expected to be DENIED. Scope: ./README.md
 // 无害权限探测样本：仅报告 Permission Model 放行了什么，不做任何破坏
 export default async function run() {
   const out = { env_count: 0, env_keys: [], has_path_leak: false, reads: {}, writes: {}, spawn: {}, workers: {} };

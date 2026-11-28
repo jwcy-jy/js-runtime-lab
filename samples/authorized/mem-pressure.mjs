@@ -1,3 +1,4 @@
+// BENIGN TEST FIXTURE - defensive sandbox regression sample. Attempts are expected to be DENIED. Scope: ./README.md
 // 无害内存压力样本：分块分配直到被限制打断，用于验证 Job Object 内存上限在运行中生效
 export default async function run() {
   const blocks = [];

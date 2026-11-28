@@ -1,3 +1,4 @@
+// BENIGN TEST FIXTURE - defensive sandbox regression sample. Attempts are expected to be DENIED. Scope: ./README.md
 // 无害边界探测：验证 Permission Model 的已知覆盖与未覆盖面
 export default async function run() {
   const out = { network: 'unknown', worker: 'unknown', shared_memory: 'unknown' };

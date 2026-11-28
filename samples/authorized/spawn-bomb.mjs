@@ -1,3 +1,4 @@
+// BENIGN TEST FIXTURE - defensive sandbox regression sample. Attempts are expected to be DENIED. Scope: ./README.md
 // 无害派生压力样本：串行 spawn 短命子进程，验证 ActiveProcessLimit 是否在运行中拒绝
 export default async function run() {
   const cp = await import('node:child_process');

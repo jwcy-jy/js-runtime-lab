@@ -284,9 +284,10 @@ packages/
   policy-engine/     shim review (allow mock / deny system, file, network)
   adapters/          dsh-mcp / rea-v8-inspector / rea-gateway
 skills/javascript/   5 JS skills + shared workflows
-samples/authorized/  samples you are allowed to run
+samples/authorized/  benign regression fixtures (see its README)
 config/              defaults, policy, mcp state
 traces/ reports/ tests/ scripts/
+CONTRIBUTING.md      contribution and issue expectations
 ```
 
 ## Scope and intended use
@@ -294,6 +295,11 @@ traces/ reports/ tests/ scripts/
 This project is built for **authorized** analysis: your own code, samples you have permission to
 examine, CTF material, and malware triage in an isolated environment. It records what a sample does
 and proposes the minimum environment it needs — it does not help a sample escape its sandbox.
+
+The samples under [`samples/authorized/`](./samples/authorized/) are **benign regression fixtures**:
+each one attempts a single class of escape and is expected to be *denied*. A passing result is a
+refusal. Every file carries a marker line saying so, and the directory README inventories all of
+them. Contributions and issue expectations are in [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## Disclaimer
 

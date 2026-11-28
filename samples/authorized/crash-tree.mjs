@@ -1,3 +1,4 @@
+// BENIGN TEST FIXTURE - defensive sandbox regression sample. Attempts are expected to be DENIED. Scope: ./README.md
 // 无害异常退出样本（P0-2 验收用）
 // 先派生子进程树，再触发 uncaughtException 立即终止宿主，验证异常退出路径是否连带清理整棵树。
 export default async function run() {

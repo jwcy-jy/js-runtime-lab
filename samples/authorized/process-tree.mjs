@@ -1,3 +1,4 @@
+// BENIGN TEST FIXTURE - defensive sandbox regression sample. Attempts are expected to be DENIED. Scope: ./README.md
 // 无害进程树样本（P0-2 验收用）
 // 链路：本进程(A) -> B(直接子进程, 非 detached) -> C(孙进程, detached) -> D(曾孙进程, detached)
 // 三个进程都长期挂住(40s)，用于验证 Job Object 是否连带清理整棵树。

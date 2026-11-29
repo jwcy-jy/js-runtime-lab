@@ -29,7 +29,9 @@
     "syntheticBody": "{\"ok\":true,\"source\":\"js-runtime-lab-net-observer\"}",
     "headerCountLimit": 6,
     "headerValueLimit": 120,
-    "sensitiveKeys": ["token", "cookie", "password", "secret", "authorization", "api_key"]
+    "sensitiveKeys": ["token", "cookie", "password", "secret", "authorization", "api_key"],
+    "allowLoopback": true,
+    "native": true
   },
   "rea": {
     "enabled": false,

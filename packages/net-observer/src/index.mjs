@@ -10,13 +10,15 @@
 //   block     记录 + 按 allowHosts 决策（数组为空表示全拒）。未放行的请求以网络错误返回，
 //            样本会走它自己的错误分支 —— 这是第二步要观察的东西。
 //
-// 诚实边界：这一层只覆盖走 globalThis.fetch / XMLHttpRequest 的代码。
-// 直接 import('node:http') / node:net / node:dns 的样本会绕过它；Node 22 的 permission
-// model 也没有网络开关。所以它是观测点，不是安全边界。
+// 诚实边界（v1.3.0 起）：覆盖 globalThis.fetch / XMLHttpRequest，以及 node:net / node:http /
+// node:https / node:dgram / node:dns / node:dns/promises 六个模块出口。这是应用与模块层的出口
+// 覆盖，不是物理或内核级隔离：样本用原生插件、子进程（child_process 留待 v2.0.0）、或已经拿到的
+// 原生句柄仍可绕开。所以它是观测与策略点，不是安全边界。
 
 import { Buffer } from 'node:buffer';
 import { performance as nativePerformance } from 'node:perf_hooks';
 import { decide, normalizeHosts, buildBlockError, auditBlocked } from './policy.mjs';
+import { installNativeHooks, NATIVE_PROTOCOLS } from './native.mjs';
 
 export const NET_MODES = ['off', 'observe', 'block'];
 
@@ -31,6 +33,11 @@ const DEFAULT_CONFIG = {
   sensitiveKeys: [],
   headerValueLimit: 120,
   headerCountLimit: 6,
+  // block 模式下回环默认放行：它不构成「触达机器之外」。
+  // 设成 false 才是「连本机也不许」，只有专门测这条时才有意义。
+  allowLoopback: true,
+  // 原生模块出口：true 全挂，false 不挂，数组则按协议白名单挂（'net' / 'http' / 'dns' ...）。
+  native: true,
 };
 
 function headerObject(h) {
@@ -147,13 +154,71 @@ export function installNetObserver(opts) {
     // 明确的「有没有挂 XHR」信号：false 表示环境里本来就没有 XMLHttpRequest，
     // 我们没有伪造它，因此这一轮的 XHR 出站是观测盲区。报告要能说清这一点。
     xhrHooked: hadXHR,
+    // 原生层单独计数：把「样本用了 node:net」与「样本用了 fetch」混在一个数字里，
+    // 事后就没法判断哪一层真的被覆盖到了。
+    nativeRequests: 0,
+    nativeBlocked: 0,
+    nativeHooked: {},
     hosts: [],
   };
   const hostSet = new Set();
 
   // 判定规则只在 policy.mjs 里，这里不复制第二份。
   function decideFor(host) {
-    return decide({ mode, host, allowHosts });
+    return decide({ mode, host, allowHosts, allowLoopback: cfg.allowLoopback !== false });
+  }
+
+  // ---------------- 原生层 guard ----------------
+  // 由 native.mjs 在每次出站时同步调用。返回 Error 表示拦截，返回 null 表示放行。
+  // 这里做三件事，顺序不能变：先判定、再审计、最后把错误交回去 —— 审计必须写完才允许失败，
+  // 否则「审计失败 == 放行」会在第二层再犯一次（fetch 那条路径踩过，见 record 的注释）。
+  function guardNative(info) {
+    const proto = String((info && info.protocol) || 'native');
+    const host = String((info && info.host) || '');
+    const method = String((info && info.method) || '');
+    const target = String((info && info.target) || host || '');
+    const at = Date.now();
+    const decision = decideFor(host);
+    const allowed = decision.action === 'allow';
+
+    stats.nativeRequests++;
+    bumpHost(host);
+
+    const rec = {
+      kind: proto,
+      method,
+      url: String((info && info.url) || target),
+      host,
+      header_names: [],
+      headers: {},
+      body_bytes: 0,
+    };
+
+    if (shouldRecord()) {
+      record(rec, 'network_request', {
+        transport: allowed ? 'native' : 'denied',
+        allowed,
+        protocol: proto,
+        target,
+        port: String((info && info.port) || ''),
+      });
+    }
+
+    if (allowed) return null;
+
+    stats.nativeBlocked++;
+    stats.blocked++;
+    const err = buildBlockError(rec, at, decision.reason, proto);
+    try {
+      if (shouldRecord()) {
+        record(rec, 'network_response', auditBlocked(rec, at, {
+          mode, reason: decision.reason, durationMs: 0, protocol: proto,
+        }));
+      }
+    } catch (auditErr) {
+      try { log('[net] audit failed for blocked native egress: ' + ((auditErr && auditErr.message) || auditErr)); } catch (_) {}
+    }
+    return err;
   }
 
   function isSensitiveName(name) {
@@ -237,8 +302,10 @@ export function installNetObserver(opts) {
     }
   }
 
+  // 上限按「fetch + XHR + 原生」总量算。只看 stats.requests 的话，一个全程用 node:net 的
+  // 样本永远不会触顶，trace 会被它一个人写满。
   function shouldRecord() {
-    if (stats.requests > maxRequests) { stats.truncated = true; return false; }
+    if (stats.requests + stats.nativeRequests > maxRequests) { stats.truncated = true; return false; }
     return true;
   }
 
@@ -500,11 +567,31 @@ export function installNetObserver(opts) {
     try { Object.defineProperty(globalThis, 'self', { value: layered, configurable: true, writable: true, enumerable: true }); } catch (_) {}
   }
 
+  // ---------------- 原生模块出口 ----------------
+  // 挂的时机必须在 fetch / XHR 装好之后：http 的 hook 内部会调到 socket.connect，
+  // 那时 quiet 计数必须已经在起作用（它闭包在 installNativeHooks 里，与这里无关），
+  // 而 fetch 的 hook 与原生层共享同一个 guardNative，顺序反过来只是让首个判定晚一步。
+  // cfg.native 取值：true / 数组（只挂列出的协议）/ false（不挂）。默认全挂。
+  const nativeWanted = cfg.native === false
+    ? []
+    : (Array.isArray(cfg.native) ? cfg.native.map(String) : NATIVE_PROTOCOLS);
+  let native = { installed: false, hooked: {}, uninstall() {} };
+  if (nativeWanted.length) {
+    try {
+      native = installNativeHooks({ guard: guardNative, log, protocols: nativeWanted });
+    } catch (e) {
+      // 原生层装不上不该让整个沙箱起不来 —— 观测退化，但样本还能跑。
+      try { log('[net] native hooks failed: ' + ((e && e.message) || e)); } catch (_) {}
+    }
+    for (const k of Object.keys(native.hooked || {})) stats.nativeHooked[k] = native.hooked[k] === true;
+  }
+
   return {
     installed: true,
     mode,
     stats,
     uninstall() {
+      try { native.uninstall(); } catch (_) {}
       try {
         if (hadFetch) globalThis.fetch = originalFetch; else delete globalThis.fetch;
       } catch (_) {}
@@ -527,5 +614,12 @@ export function installNetObserver(opts) {
 }
 
 function emptyStats(mode) {
-  return { mode, passthrough: false, requests: 0, blocked: 0, synthesized: 0, passedThrough: 0, errors: 0, truncated: false, xhrHooked: false, hosts: [] };
+  // 形状必须与真实 stats 一致：报告方按同一套字段读，缺字段会让 off 模式看起来像「没采到」
+  // 而不是「本来就没开」。
+  return {
+    mode, passthrough: false, requests: 0, blocked: 0, synthesized: 0, passedThrough: 0,
+    errors: 0, truncated: false, xhrHooked: false,
+    nativeRequests: 0, nativeBlocked: 0, nativeHooked: {},
+    hosts: [],
+  };
 }

@@ -5,9 +5,13 @@
 //   node scripts/net-observe.mjs --mode=observe --passthrough   # 记录 + 真发出去
 //   node scripts/net-observe.mjs --mode=block --allow=example.com  # 记录 + 按白名单拦截
 //   node scripts/net-observe.mjs --mode=off      # 对照组：什么都不装
+//   node scripts/net-observe.mjs --sample=samples/authorized/net-native-probe.mjs  # 换样本
+//   node scripts/net-observe.mjs --mode=block --strict-loopback --sample=samples/authorized/net-native-probe.mjs
+//                                                # 连回环也拦（默认放行：回环不出机器）
 //
 // block 模式下被拒的请求会先发一条 action:'blocked' 审计事件再失败，所以这里能看到拒绝理由。
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfigFile, runTask } from '../apps/runtime-host/src/index.mjs';
@@ -30,30 +34,42 @@ function argOf(name, fallback) {
 const mode = String(argOf('mode', 'observe')).toLowerCase();
 const passthrough = argOf('passthrough', false) === true || argOf('passthrough', '') === 'true';
 const allow = String(argOf('allow', '') || '').split(',').map((s) => s.trim()).filter(Boolean);
+// 回环默认放行（它不算外联）。要把「连本机也不许」也演示出来，就显式关掉这一条。
+const allowLoopback = argOf('strict-loopback', false) !== true;
 
 if (!['off', 'observe', 'block'].includes(mode)) {
   console.error(TAG + ' unknown --mode=' + mode + ' (expected off | observe | block)');
   process.exit(2);
 }
-if (mode === 'block' && !allow.length) {
-  console.error(TAG + ' --mode=block needs --allow=<host[,host]>. Empty allow list means "deny everything", which is rarely what you want here.');
+// 空白名单 = 全拒。这在演示「连回环都不许」时正是想要的，所以显式给了 --strict-loopback
+// 就放行这个组合；否则仍然拦住 —— 手滑漏掉 --allow 的人不会得到一份「全都拦了」的假惊喜。
+if (mode === 'block' && !allow.length && allowLoopback) {
+  console.error(TAG + ' --mode=block needs --allow=<host[,host]>. Empty allow list means "deny everything";'
+    + ' add --strict-loopback if that is really what you want.');
   process.exit(2);
 }
 
 const cfg = await loadConfigFile(path.join(ROOT, 'config/default.json'), { quiet: true });
-cfg.net = Object.assign({}, cfg.net || {}, { mode, passthrough, allowHosts: allow });
-// 真发包时给一个更宽的预算：真实 DNS + TLS 握手里很容易吃掉 3 秒。
+cfg.net = Object.assign({}, cfg.net || {}, { mode, passthrough, allowHosts: allow, allowLoopback });
 // 真发包时给更宽的预算。实测本机对不存在域名（api.example.com）的 DNS 解析要 ~7.7 秒
 // 才返回 ENOTFOUND，两次串行就超过 10 秒，所以这里给 30 秒。
 if (passthrough) cfg.runtime.maxRuntimeMs = Math.max(Number(cfg.runtime.maxRuntimeMs) || 3000, 30000);
 
-const sample = path.join(ROOT, 'samples/authorized/net-fetch-probe.mjs');
+const sampleArg = String(argOf('sample', '') || '');
+const sample = sampleArg ? path.resolve(ROOT, sampleArg) : path.join(ROOT, 'samples/authorized/net-fetch-probe.mjs');
+if (!fs.existsSync(sample)) {
+  console.error(TAG + ' sample not found: ' + sample);
+  process.exit(2);
+}
 const taskId = 'net-' + mode + '-' + Date.now();
 const traceDir = path.join(ROOT, 'traces', taskId);
 
 console.log(TAG + ' net mode      : ' + mode);
 console.log(TAG + ' passthrough   : ' + (passthrough ? 'yes (real traffic)' : 'no (synthetic responses only)'));
-if (mode === 'block') console.log(TAG + ' allow list    : ' + allow.join(', '));
+if (mode === 'block') {
+  console.log(TAG + ' allow list    : ' + (allow.join(', ') || '(empty: deny all)'));
+  if (!allowLoopback) console.log(TAG + ' loopback      : denied (--strict-loopback)');
+}
 console.log(TAG + ' sample        : ' + path.relative(ROOT, sample));
 
 const { status, events, sandbox, exit_code, summary } = await runTask({
@@ -88,16 +104,26 @@ if (!requests.length) {
     const target = u.pathname + (u.search || '');
     const match = responses.find((r) => (r.details || {}).kind === d.kind && (r.details || {}).url === d.url);
     const rd = (match && match.details) || {};
+    // 原生层只挂在出口的入口上，看不到它之后发生了什么（连接成功、被拒、超时）。
+    // 这里显示 'observed' 而不是 'pending'：pending 暗示「等一个结果」，而这一层根本没有
+    // 结果可等 —— 把观测的边界写在表里，比让它看起来像采集未完成更诚实。
+    // 放行的原生出口没有对应的 response 事件（这一层看不到结果），所以 rd 是空对象，
+    // transport 只能从请求自己那条记录上读。之前只看 rd，于是四条观测都落进了 'pending'。
+    const isNative = d.transport === 'native' || rd.transport === 'native';
     const tail = rd.blocked
       ? 'BLOCKED (' + (rd.reason || 'denied') + ')'
-      : (rd.transport === 'synthetic' ? 'synthetic ' + rd.status_code : (rd.status_code ? String(rd.status_code) : 'pending'));
+      : (rd.transport === 'synthetic'
+        ? 'synthetic ' + rd.status_code
+        : (isNative ? 'observed (no completion hook)' : (rd.status_code ? String(rd.status_code) : 'pending')));
     console.log('  ' + pad(i + 1, width.n) + ' ' + pad(d.kind, width.kind) + ' ' + pad(d.method, width.method) + ' ' + pad(d.host, width.host) + ' ' + target + '   [' + tail + ']');
     if (d.body_bytes) console.log('  ' + ' '.repeat(width.n) + ' ' + 'body ' + d.body_bytes + 'B  ' + (d.body_preview || '').replace(/\s+/g, ' ').slice(0, 90));
     const hnames = d.header_names || [];
     if (hnames.length) console.log('  ' + ' '.repeat(width.n) + ' ' + 'headers ' + hnames.join(', '));
   });
   console.log('');
-  console.log(TAG + ' distinct hosts: ' + ((summary.net && summary.net.hosts) || []).join(', ') || '(none)');
+  // 括号不能省：'a' + [] || '(none)' 里 + 先算，结果是字符串 '(none)' 永远轮不到。
+  const hosts = (summary.net && summary.net.hosts) || [];
+  console.log(TAG + ' distinct hosts: ' + (hosts.length ? hosts.join(', ') : '(none)'));
 }
 
 if (summary.net) {
@@ -109,6 +135,16 @@ if (summary.net) {
   // 这轮 XHR 出站属于明示盲区，报告里要能看出来，不能当成「没有 XHR 流量」。
   if (n.xhrHooked === false) {
     console.log(TAG + ' xhr           : not hooked (environment has no XMLHttpRequest; nothing was fabricated)');
+  }
+  // 原生模块出口单独一行。fetch 的 requests 大于 0 不代表 node:net 那条路也被覆盖了，
+  // 两者混在一个数字里，事后没法判断到底哪一层真的生效。
+  const hooked = n.nativeHooked || {};
+  const on = Object.keys(hooked).filter((k) => hooked[k] === true);
+  const off = Object.keys(hooked).filter((k) => hooked[k] !== true);
+  if (on.length || off.length) {
+    console.log(TAG + ' native        : hooked=' + (on.join(',') || '-') +
+      '  egress=' + (n.nativeRequests || 0) + ' blocked=' + (n.nativeBlocked || 0) +
+      (off.length ? '  not-hooked=' + off.join(',') : ''));
   }
 }
 

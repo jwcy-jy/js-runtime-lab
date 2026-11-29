@@ -165,6 +165,18 @@ function envBool(name, current) {
   return /^(1|true|yes|on)$/i.test(raw);
 }
 
+// 开关型环境变量：on 与 off 两侧都认，都认不出时保留原值。
+// envBool 只认「开」，于是 NET_ALLOW_LOOPBACK=off 会被读成 false 又立刻被当成「没写」——
+// 想关的人得不到关，比不提供这个变量更糟。
+function envSwitch(name, current) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return current;
+  const s = String(raw).trim().toLowerCase();
+  if (s === '1' || s === 'true' || s === 'yes' || s === 'on' || s === 'all') return true;
+  if (s === '0' || s === 'false' || s === 'no' || s === 'off' || s === 'none') return false;
+  return current;
+}
+
 /** Apply supported environment overrides on top of the JSON config. */
 export function applyEnvOverrides(cfg) {
   cfg.runtime = cfg.runtime || {};
@@ -192,6 +204,15 @@ export function applyEnvOverrides(cfg) {
   }
   cfg.net.maxRequests = envInt('JS_RUNTIME_NET_MAX_REQUESTS', cfg.net.maxRequests);
   cfg.net.maxBodyBytes = envInt('JS_RUNTIME_NET_MAX_BODY_BYTES', cfg.net.maxBodyBytes);
+  cfg.net.allowLoopback = envSwitch('JS_RUNTIME_NET_ALLOW_LOOPBACK', cfg.net.allowLoopback);
+  // 原生层开关与 config 里的写法保持一致：all / none / 逗号列表。
+  const nativeRaw = process.env.JS_RUNTIME_NET_NATIVE;
+  if (nativeRaw !== undefined && nativeRaw !== '') {
+    const s = String(nativeRaw).trim().toLowerCase();
+    if (s === '0' || s === 'false' || s === 'off' || s === 'none') cfg.net.native = false;
+    else if (s === '1' || s === 'true' || s === 'all') cfg.net.native = true;
+    else cfg.net.native = s.split(',').map((x) => x.trim()).filter(Boolean);
+  }
   return cfg;
 }
 

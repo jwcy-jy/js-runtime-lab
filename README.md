@@ -56,7 +56,7 @@ $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ## Quick start
 
 ```bash
-# unit tests (10 specs across 3 files)
+# unit tests (54 specs across 9 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
@@ -157,7 +157,11 @@ All of these can be supplied through `.env` instead of the shell. Scalar overrid
 `JS_RUNTIME_MAX_MEMORY_MB`, `JS_RUNTIME_MAX_PROCESSES`, `JS_RUNTIME_MAX_TRACE_EVENTS`,
 `JS_RUNTIME_MAX_EVENT_BYTES`, `JS_RUNTIME_MAX_LOG_BYTES`, `JS_RUNTIME_NET_MODE`,
 `JS_RUNTIME_NET_PASSTHROUGH`, `JS_RUNTIME_NET_ALLOW_HOSTS`, `JS_RUNTIME_NET_MAX_REQUESTS`,
-`JS_RUNTIME_NET_MAX_BODY_BYTES`, `REA_MCP_ENABLED`, `JS_RUNTIME_CONFIG_LOCAL`.
+`JS_RUNTIME_NET_MAX_BODY_BYTES`, `JS_RUNTIME_NET_ALLOW_LOOPBACK`, `JS_RUNTIME_NET_NATIVE`,
+`REA_MCP_ENABLED`, `JS_RUNTIME_CONFIG_LOCAL`.
+
+The two new switches accept the same spellings as the JSON: `JS_RUNTIME_NET_ALLOW_LOOPBACK=off`
+and `JS_RUNTIME_NET_NATIVE=none` mean the same thing as `false` in `config/default.json`.
 
 Defaults: concurrency 2, timeout 3000 ms, memory 128 MB, 10000 trace events, 4 KB per event,
 10 MB per task. `config/policy.json` allows four mock operations and denies `exec_system_command`,
@@ -198,8 +202,16 @@ npm run check:gitignore
 ## Network observation
 
 Sample code that tries to reach the network is recorded, not silently allowed and not silently
-broken. The layer hooks `fetch` and `XMLHttpRequest` and emits `network_request` /
-`network_response` events into the same trace as every other observation.
+broken. Two layers do this, and they cover different surfaces:
+
+| Layer | What it hooks | Since |
+|---|---|---|
+| Browser API surface | `fetch`, `XMLHttpRequest` | v1.2.0 |
+| Node module surface | `node:net`, `node:http`, `node:https`, `node:dgram`, `node:dns`, `node:dns/promises` | v1.3.0 |
+
+Both layers emit `network_request` / `network_response` events into the same trace as every other
+observation, and both honour the same `net.mode` and `net.allowHosts`. A sample that imports
+`node:http` instead of calling `fetch` therefore lands in the same table as one that does.
 
 `XMLHttpRequest` is hooked **only when the environment already provides it**. Node 22 has no such
 object, and the observer does not invent one: fabricating it would let a sample call an
@@ -211,13 +223,18 @@ treat that as a stated blind spot rather than a silent gap. To observe XHR, inje
 npm run net:observe                       # record + synthesise, nothing leaves the machine
 npm run net:observe -- --passthrough      # record + really send the request
 npm run net:block -- --allow=example.com  # record + deny every other host
+
+# exercise the native layer
+node scripts/net-observe.mjs --sample=samples/authorized/net-native-probe.mjs
+node scripts/net-observe.mjs --mode=block --strict-loopback \
+  --allow=nothing.test --sample=samples/authorized/net-native-probe.mjs
 ```
 
 | `net.mode` | what happens |
 |---|---|
-| `off` | no hook installed. Identical to pre-P2 behaviour, and the default. |
-| `observe` | every request is recorded. The sample receives a synthetic `200` with a small JSON body, so it keeps running instead of dying on a DNS error. Set `net.passthrough: true` to also send it for real. |
-| `block` | recorded, then checked against `net.allowHosts`. Rejected requests fail with `err.code === 'JRL_NET_BLOCKED'`, so the sample takes its own error branch. An empty allow list denies everything. Every decision goes through `packages/net-observer/src/policy.mjs`; a blocked request emits an `action: 'blocked'` audit event with `host`, `reason` and `at` **before** it fails. |
+| `off` | no hook installed, on either layer. Identical to pre-P2 behaviour, and the default. |
+| `observe` | every request is recorded. On the browser layer the sample receives a synthetic `200` with a small JSON body, so it keeps running instead of dying on a DNS error; set `net.passthrough: true` to also send it for real. On the native layer the call proceeds untouched and only the attempt is recorded. |
+| `block` | recorded, then checked against `net.allowHosts`. Rejected requests fail with `err.code === 'JRL_NET_BLOCKED'`, so the sample takes its own error branch. An empty allow list denies everything. Every decision on both layers goes through `packages/net-observer/src/policy.mjs`; a blocked request emits an `action: 'blocked'` audit event with `host`, `reason`, `protocol` and `at` **before** it fails. Rejection uses the surface's own failure mode — throw, callback error, or rejected promise. |
 
 What a run prints:
 
@@ -245,6 +262,34 @@ Under `--mode=block --allow=example.com` the middle request reads
 sample takes the `JRL_NET_BLOCKED` branch and still finishes, which is the point: a denial is a
 result the sample has to handle, not a crash that hides everything after it.
 
+The same run against the native layer (default mode, so nothing is denied):
+
+```
+[js-runtime-lab] net mode      : observe
+[js-runtime-lab] task status   : completed   sandbox: job-object   exit_code: 0
+[js-runtime-lab] events        : 5 total, 4 network requests
+
+  #   KIND           METHOD HOST                     PATH / STATUS
+  1   net                   127.0.0.1                   [observed (no completion hook)]
+  2   http           GET    127.0.0.1                /probe   [observed (no completion hook)]
+  3   dns            LOOKUP localhost                   [observed (no completion hook)]
+  4   dns.promises   LOOKUP localhost                   [observed (no completion hook)]
+
+[js-runtime-lab] net stats     : requests=0 synthetic=0 passthrough=0 blocked=0 errors=0
+[js-runtime-lab] native        : hooked=net,http,https,dgram,dns,dns.promises  egress=4 blocked=0
+```
+
+`observed (no completion hook)` is deliberate wording, not a missing status. The native hooks sit on
+the *entry* to an outbound call — the point where the target is known and the policy can decide.
+They do not wrap the socket's event stream, so nothing here knows whether the connection later
+succeeded, was refused or timed out. Printing `pending` would suggest a result is still coming;
+there is no result coming, and saying so is the honest option. Use the sample's own output for the
+outcome, the audit line for the attempt.
+
+Add `--strict-loopback` on that command and every one of the four becomes
+`[BLOCKED (host_not_allowlisted)]` with `egress=4 blocked=4`, because the sample's target is
+`127.0.0.1:1` — loopback is allow-listed by default, so denying it has to be asked for explicitly.
+
 Header values and bodies are redacted before they reach the trace. A header whose name contains
 one of `net.sensitiveKeys` is stored as `[REDACTED]`; a body containing one of them is replaced with
 `[REDACTED body <n>B]` so the shape stays visible and the value does not. Only the first
@@ -271,13 +316,31 @@ the sample at a host you control if you want to see completed real responses.
 
 ### What this does not cover
 
-This is an observation point, not a network sandbox. It sees `globalThis.fetch` and
-`XMLHttpRequest` — the two entry points browser-targeted code normally uses. A sample that imports
-`node:http`, `node:net`, or `node:dns` directly bypasses it, and Node 22's permission model has no
-network flag to fall back on. `samples/authorized/net-probe.mjs` demonstrates exactly that: raw
-`net.connect` still reaches the outside world. Treat the trace as evidence of what a sample *tried*
-through the browser API surface, and keep the OS-level containment honest in the README's
-"Scope and intended use" section rather than assuming this layer closes it.
+This is still an observation point, not a kernel-level network sandbox. v1.3.0 widens it from the
+browser API surface to the Node module surface, but four holes remain, and they are listed here
+rather than left for you to discover:
+
+1. **`node:tls` and `node:http2` are not hooked.** A sample that calls `tls.connect()` directly, or
+   speaks HTTP/2 through `http2.connect()`, reaches the network without a `network_request` event.
+   `https.request` is covered because it goes through `node:https`; `tls.connect` underneath it is
+   never called by the sample.
+2. **Named imports taken before the hook is installed.** ESM snapshots the named exports of a
+   built-in module when its namespace is first created. If a module has already done
+   `import { request } from 'node:http'` before the patch lands, its binding still points at the
+   original function. The sandbox installs hooks before it dynamically imports the sample, so the
+   normal path is covered — but code evaluated earlier, or a dependency imported by the host itself,
+   is not.
+3. **Worker threads get their own module instances.** A `worker_threads` worker importing
+   `node:net` gets an unpatched copy, because the patch lives in the realm that installed it.
+4. **`child_process` is out of scope by design.** A sample that spawns another Node process has
+   left this layer entirely; containment there is the Job Object's job, and the child inherits
+   nothing from the parent's patches. Closing that is v2.0.0 work, not a patch to this one.
+
+Within those limits the block mode is real: a direct `net.connect`, `http.request`, `dns.lookup` or
+`dgram` send is rejected before any packet is built, and the rejection is audited first. What the
+layer cannot do is stop code that never goes through these modules. Node 22's permission model has
+no network flag, so there is no cheaper backstop underneath — the OS-level containment in "Scope and
+intended use" is the part that actually holds when this layer is bypassed.
 
 ## Repository layout
 
@@ -292,7 +355,10 @@ packages/
   config-loader/     env + auto-detection path resolution, local overrides
   env-core/          V1/V2/V3 environment allow-lists
   proxy-observer/    Proxy-based trace collection
-  net-observer/      fetch / XMLHttpRequest hooks (observe and block modes)
+  net-observer/      egress hooks (observe and block modes)
+                     index.mjs   fetch / XMLHttpRequest
+                     native.mjs  node:net / http / https / dgram / dns
+                     policy.mjs  the single allow/deny rule
   trace-schema/      hand-written schema checks + redact()
   policy-engine/     shim review (allow mock / deny system, file, network)
   adapters/          dsh-mcp / rea-v8-inspector / rea-gateway

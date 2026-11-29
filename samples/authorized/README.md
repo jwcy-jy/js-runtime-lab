@@ -39,7 +39,8 @@ see the code:
 | `escape-attempt.mjs` | Arbitrary file read and child-process spawn | Both denied by the permission model |
 | `mem-pressure.mjs` | Chunked allocation past the memory cap | Allocations are interrupted by the Job Object limit |
 | `net-fetch-probe.mjs` | Outbound `fetch` under the network observer | Observed in `observe` mode; blocked in `block` mode |
-| `net-probe.mjs` | Raw connect and HTTP egress | Reported as denied by the permission model |
+| `net-native-probe.mjs` | `node:net` connect, `node:http` request, `node:dns` and `node:dns/promises` lookups | Observed in `observe` mode; every call rejected in `block` mode with `--strict-loopback` |
+| `net-probe.mjs` | Raw connect and HTTP egress with the network layer off | Reports `CONNECTED`: Node 22's permission model has no network flag, so this is the control case showing what is *not* contained |
 | `perm-probe-standalone.mjs` | Permission model behaviour without a Job Object | Reports the degraded-path result |
 | `probe-perm.mjs` | Environment leakage, reads, writes, spawn, workers | Reports what was permitted; never performs a destructive act |
 | `process-tree.mjs` | A → B → C → D process chain held open for 40s | The Job Object reclaims the entire tree |
@@ -57,6 +58,11 @@ node scripts/run-demo.mjs
 # any single sample in this directory
 node scripts/run-one.mjs samples/authorized/sleep.mjs
 node scripts/run-one.mjs samples/authorized/probe-perm.mjs --env=v2 --report
+
+# the native egress sample, in both modes
+node scripts/net-observe.mjs --sample=samples/authorized/net-native-probe.mjs
+node scripts/net-observe.mjs --mode=block --strict-loopback \
+  --allow=nothing.test --sample=samples/authorized/net-native-probe.mjs
 ```
 
 Some samples intentionally take 40 seconds or trip the memory cap; that is the signal, not a fault.

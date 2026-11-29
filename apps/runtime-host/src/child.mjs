@@ -15,7 +15,21 @@ const NET_CONFIG = {
   maxRequests: Number(process.env.JRL_NET_MAX_REQUESTS || 200),
   maxBodyBytes: Number(process.env.JRL_NET_MAX_BODY_BYTES || 2048),
   sensitiveKeys: String(process.env.JRL_NET_SENSITIVE || '').split(',').map((s) => s.trim()).filter(Boolean),
+  // 回环默认放行（它不出机器），只有 IP 字面量之类真外联才走白名单。
+  allowLoopback: process.env.JRL_NET_ALLOW_LOOPBACK !== '0',
+  // 原生模块出口开关：JRL_NET_NATIVE=0 关掉全部，=net,http,dns 只挂这几个。默认全挂。
+  native: parseNativeSwitch(process.env.JRL_NET_NATIVE),
 };
+
+// '0' / 'false' / 'off' → 全关；空 → 全开（true）；其余按逗号列表。
+function parseNativeSwitch(raw) {
+  const s = String(raw == null ? '' : raw).trim().toLowerCase();
+  if (!s) return true;
+  if (s === '0' || s === 'false' || s === 'off' || s === 'none') return false;
+  if (s === '1' || s === 'true' || s === 'all') return true;
+  const list = s.split(',').map((x) => x.trim()).filter(Boolean);
+  return list.length ? list : true;
+}
 
 let netObs = null;
 

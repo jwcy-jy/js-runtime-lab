@@ -34,6 +34,58 @@ export function buildChildEnv(extra) {
   return Object.assign(out, extra || {});
 }
 
+/**
+ * 把 net.native 的三种书写形式归一成子进程认识的字符串。
+ * true → 'all'，false → 'none'，字符串数组 → 'net,http,dns'。
+ * 子进程侧 parseNativeSwitch 只解析字符串，类型判断必须在这里做完。
+ * @param {boolean|string[]|string|undefined} value
+ * @returns {string}
+ */
+/**
+ * 把 config.net 翻译成子进程认识的那组 JRL_NET_* 环境变量。
+ * 抽成独立函数是为了能单测：这段映射一旦错位，配置改了而子进程没收到，
+ * /policies 接口会照实汇报一个它根本没执行的策略 —— 比不生效更难查。
+ * @param {object} [netCfg]
+ * @returns {Record<string,string>}
+ */
+export function buildNetEnv(netCfg) {
+  const n = netCfg || {};
+  return {
+    JRL_NET_MODE: String(n.mode || 'off'),
+    JRL_NET_PASSTHROUGH: n.passthrough === true ? '1' : '0',
+    JRL_NET_ALLOW_HOSTS: (n.allowHosts || []).join(','),
+    JRL_NET_MAX_REQUESTS: String(n.maxRequests || 200),
+    JRL_NET_MAX_BODY_BYTES: String(n.maxBodyBytes || 2048),
+    JRL_NET_SENSITIVE: (n.sensitiveKeys || []).join(','),
+    // 回环默认放行，与 policy.mjs 的默认一致：只有明确写了「关」才关。
+    JRL_NET_ALLOW_LOOPBACK: isSwitchOff(n.allowLoopback) ? '0' : '1',
+    // 原生层开关：true → 'all'，false → 'none'，数组 → 逗号列表。
+    // 子进程那侧只认字符串，所以在这里就把三种类型归一成它认识的形式。
+    JRL_NET_NATIVE: nativeSwitchToEnv(n.native),
+  };
+}
+
+/**
+ * 判断一个开关配置是不是「关」。
+ * JSON 里正确的写法是 false，但手改配置的人常写成 "false" / "0" / "off"。
+ * 这个函数与 child.mjs 的 parseNativeSwitch 保持同一套词表，
+ * 否则同一份配置在两处会得到相反的解释。
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isSwitchOff(value) {
+  if (value === false || value === 0) return true;
+  const s = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return s === '0' || s === 'false' || s === 'off' || s === 'none';
+}
+
+export function nativeSwitchToEnv(value) {
+  if (value === false) return 'none';
+  if (value === undefined || value === null || value === true) return 'all';
+  if (Array.isArray(value)) return value.map((s) => String(s).trim()).filter(Boolean).join(',') || 'none';
+  return String(value);
+}
+
 // 并发闸门（修 D-14）
 let running = 0;
 const waiters = [];
@@ -105,13 +157,8 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       JRL_MAX_EVENTS: String(maxEvents),
       JRL_MAX_EVENT_BYTES: String(maxEventBytes),
       JRL_TRACE_DIR: path.resolve(traceDir),
-      // P2 网络观测：把配置翻译成子进程可读的环境变量
-      JRL_NET_MODE: String(netCfg.mode || 'off'),
-      JRL_NET_PASSTHROUGH: netCfg.passthrough === true ? '1' : '0',
-      JRL_NET_ALLOW_HOSTS: (netCfg.allowHosts || []).join(','),
-      JRL_NET_MAX_REQUESTS: String(netCfg.maxRequests || 200),
-      JRL_NET_MAX_BODY_BYTES: String(netCfg.maxBodyBytes || 2048),
-      JRL_NET_SENSITIVE: (netCfg.sensitiveKeys || []).join(','),
+      // P2/P4 网络观测：整段配置翻译成子进程可读的环境变量
+      ...buildNetEnv(netCfg),
     });
 
     const sandboxResult = await runInSandbox({

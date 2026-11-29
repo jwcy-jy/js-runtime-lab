@@ -6,6 +6,63 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-29
+
+### Added
+
+- **Native egress observation and block (P4)** — the observer now hooks the Node module surface, so
+  a sample that imports `node:net` / `node:http` / `node:https` / `node:dgram` / `node:dns` /
+  `node:dns/promises` instead of calling `fetch` lands in the same trace and obeys the same
+  `net.mode` and `net.allowHosts`.
+  - `packages/net-observer/src/native.mjs` (`installNativeHooks`) wraps only egress entry points:
+    `net.connect` / `net.createConnection` (kept as one function object, so swapping the name
+    grants nothing), `net.Socket.prototype.connect`, `http.request` / `http.get`, the same pair on
+    `https`, `dgram.Socket.prototype.send` / `.connect`, and the callback plus promise forms of
+    `dns.lookup` / `resolve` / `resolve4` / `resolve6` and friends. `createServer` and `listen`
+    are inbound and are left alone.
+  - Rejection uses each surface's own failure mode: synchronous throws for the sync APIs, a
+    `nextTick` error handed to the last callback for the callback APIs, and `Promise.reject` for
+    `dns/promises`. Turning all three into throws would crash callback-only samples somewhere they
+    never had a `try`, which is a different failure from the one being demonstrated.
+  - A re-entrancy guard collapses one `http.request` into one decision. `http.request` triggers
+    `socket.connect` synchronously; without the guard the same request would appear twice in the
+    audit with two different reasons.
+  - `stats.nativeRequests` / `nativeBlocked` / `nativeHooked` report the layer separately from the
+    `fetch` counters, so a run can say "3 browser requests, 4 native egress attempts" instead of
+    silently merging two different surfaces into one number.
+- `net.native` (default `true`) selects which modules to hook: `false` hooks none, `true` hooks
+  all, and an array hooks just those. `net.allowLoopback` (default `true`) keeps loopback and
+  `127/8` / `::1` / `::` / `0.0.0.0` out of the allow-list decision — refusing them buys no
+  security and breaks local IPC. Both are translated for the child process by
+  `buildNetEnv()` in `apps/runtime-host/src/index.mjs`, which is unit-tested on its own.
+- `samples/authorized/net-native-probe.mjs` — four calls (net connect, http request, `dns.lookup`,
+  `dns/promises` lookup) against `127.0.0.1:1`, so it finishes in both modes: the port refuses
+  instantly when allowed, and nothing is reached when denied.
+- `scripts/net-observe.mjs` gained `--sample=<path>` and `--strict-loopback`, plus a
+  `native : hooked=... egress=N blocked=M` line so the layer is visible in the terminal output.
+
+### Fixed
+
+- **Loopback detection matched every IPv4 literal.** `isLoopbackTarget()` treated any bare IP as
+  "no name to resolve, therefore no egress" and let it through. The implication ran the wrong way:
+  `net.connect('192.0.2.1')` performs no DNS lookup *because* it is a direct outbound connection.
+  A sample could replace a hostname with the IP it resolves to and skip the entire allow-list.
+  The check now recognises only `localhost`, `*.localhost`, `127/8`, `::1`, `::`, and `0.0.0.0`.
+- **`dgram` send overloads were misread.** The port was taken from the second argument whenever it
+  was a number, so the deprecated `send(msg, offset, length, ...)` form produced audit entries for
+  packets "sent to `0.0.0.0:0`". The three-number form is now detected explicitly.
+
+### Changed
+
+- README "What this does not cover" now lists the four remaining holes instead of claiming the
+  browser surface was the only one: `node:tls` and `node:http2` are unhooked, named imports taken
+  before the patch still point at the original function (ESM snapshots named exports), worker
+  threads get their own unpatched module instances, and `child_process` is deliberately out of
+  scope until v2.0.0.
+- `samples/authorized/README.md` records `net-probe.mjs` as the control case it actually is: with
+  the network layer off it reports `CONNECTED` and `STATUS:301`, showing what Node 22's permission
+  model does not contain.
+
 ## [1.2.0] - 2026-11-29
 
 ### Added
@@ -152,7 +209,8 @@ First public release.
 - Secrets are never merged into the JSON config; `loadConfig()` exposes only masked values.
 - `.env`, `config/local.json`, keys, certificates, and generated traces are git-ignored and asserted by tests.
 
-[Unreleased]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/jwcy-jy/js-runtime-lab/releases/tag/v1.0.0

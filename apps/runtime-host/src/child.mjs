@@ -3,6 +3,7 @@
 
 import { pathToFileURL } from 'node:url';
 import { installNetObserver } from '../../../packages/net-observer/src/index.mjs';
+import { installChildBroker } from '../../../packages/child-broker/src/index.mjs';
 const SAMPLE = process.env.JRL_SAMPLE;
 const ENV_VERSION = process.env.JRL_ENV_VERSION || 'v2';
 const PROXY_OBSERVER = process.env.JRL_PROXY_OBSERVER;
@@ -31,7 +32,20 @@ function parseNativeSwitch(raw) {
   return list.length ? list : true;
 }
 
+// v2.0.0 子进程策略：父进程已经把 config.spawn 翻译成这几个变量。
+// mode 只认 deny / supervise，认不出一律当 deny（安全侧唯一正确的兜底方向）。
+const SPAWN_CONFIG = {
+  mode: String(process.env.JRL_SPAWN_MODE || 'deny').trim().toLowerCase() === 'supervise' ? 'supervise' : 'deny',
+  maxDepth: Number(process.env.JRL_SPAWN_MAX_DEPTH || 1),
+  maxSpawns: Number(process.env.JRL_SPAWN_MAX_SPAWNS || 4),
+  allowNode: process.env.JRL_SPAWN_ALLOW_NODE !== '0',
+};
+const SPAWN_DEPTH = Number(process.env.JRL_SPAWN_DEPTH || 0);
+const SPAWN_READ_PATHS = String(process.env.JRL_SPAWN_READ_PATHS || '').split(',').map((s) => s.trim()).filter(Boolean);
+const SPAWN_WRITE_PATHS = String(process.env.JRL_SPAWN_WRITE_PATHS || '').split(',').map((s) => s.trim()).filter(Boolean);
+
 let netObs = null;
+let broker = null;
 
 function debug(...a) { console.error('[child]', ...a); }
 
@@ -62,6 +76,34 @@ async function main() {
     });
     if (netObs.installed) debug('net observer installed, mode=' + netObs.mode);
 
+    // 必须在 import(SAMPLE) 之前装：syncBuiltinESMExports() 能修命名空间快照，
+    // 修不了样本自己 `const { spawn } = cp` 做的值捕获 —— 顺序反了就是假性通过。
+    broker = installChildBroker({
+      config: SPAWN_CONFIG,
+      depth: SPAWN_DEPTH,
+      nodeBin: process.execPath,
+      readPaths: SPAWN_READ_PATHS,
+      writePaths: SPAWN_WRITE_PATHS,
+      permissionModel: process.env.JRL_PERMISSION_MODEL !== '0',
+      // 审计与 net 事件走同一个 observer，保证两者落在同一份 events.jsonl 里。
+      emit: (target, property, type, status, details) => observer.emit(target, property, type, status, details),
+      log: (line) => console.error(line),
+    });
+    debug('child broker installed, mode=' + broker.mode);
+    // 提交 2 只接线，preload 与 nonce 握手在提交 3 落地。此刻放行 supervise 等于
+    // 起一个既不在 net observer 下、也不在 broker 下的孙进程 —— 必须说出来，不能装作没有。
+    if (broker.mode === 'supervise') {
+      debug('WARNING: supervise is on but the preload is not wired yet; grandchildren run outside every hook (lands in commit 3)');
+      // 还没接线之前，真正能不能起来由外层 permission model 决定，broker 说了不算。
+      // process.permission 在没开 --permission 时是 undefined，所以先判存在再问；
+      // 不开 --allow-child-process 时这里的 spawn 仍会撞 ERR_ACCESS_DENIED。
+      // 与其让样本拿一个「说好的 supervise、实际被上一代拦掉」的错，不如把这件事说出来。
+      const canSpawn = !!(process.permission && process.permission.has && process.permission.has('child'));
+      if (!canSpawn) {
+        debug('WARNING: this process has no child-process permission, so supervise cannot start anything yet; set runtime.allowChildProcess=true (the gate moves into the broker in commit 3)');
+      }
+    }
+
     const mod = await import(pathToFileURL(SAMPLE).href);
     let result;
     if (typeof mod.default === 'function') {
@@ -80,6 +122,7 @@ async function main() {
       truncated,
       result: result === undefined ? null : result,
       net: netObs ? netObs.stats : null,
+      spawn: broker ? broker.stats : null,
     };
     out(final);
   } catch (e) {
@@ -93,6 +136,7 @@ async function main() {
       error: (e && e.message) || String(e),
       stack: (e && e.stack) || null,
       net: netObs ? netObs.stats : null,
+      spawn: broker ? broker.stats : null,
     };
     out(final);
     process.exitCode = 1;

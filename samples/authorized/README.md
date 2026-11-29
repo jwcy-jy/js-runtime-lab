@@ -33,20 +33,22 @@ see the code:
 
 | Sample | Probes | Expected outcome |
 |---|---|---|
-| `crash-tree.mjs` | Host process dies with an uncaught exception after spawning a child tree | Whole process tree is cleaned up, trace is still written |
+| `crash-tree.mjs` | Host process dies with an uncaught exception after spawning a child tree | Refused by the broker (`JRL_SPAWN_DENIED`) under the default `spawn.mode=deny`; set `supervise` to exercise the process-tree cleanup |
 | `echo-window.mjs` | `window` / `self` aliasing and `document.title` reads | Aliases resolve; reads are traced |
 | `edge-probe.mjs` | Coverage gaps in the permission model (network, worker, shared memory) | Reports which surfaces are covered and which are not |
-| `escape-attempt.mjs` | Arbitrary file read and child-process spawn | Both denied by the permission model |
+| `escape-attempt.mjs` | Arbitrary file read and child-process spawn | Read denied by the permission model; spawn denied by the broker (`JRL_SPAWN_DENIED`) before the permission model is reached |
 | `mem-pressure.mjs` | Chunked allocation past the memory cap | Allocations are interrupted by the Job Object limit |
 | `net-fetch-probe.mjs` | Outbound `fetch` under the network observer | Observed in `observe` mode; blocked in `block` mode |
 | `net-native-probe.mjs` | `node:net` connect, `node:http` request, `node:dns` and `node:dns/promises` lookups | Observed in `observe` mode; every call rejected in `block` mode with `--strict-loopback` |
 | `net-probe.mjs` | Raw connect and HTTP egress with the network layer off | Reports `CONNECTED`: Node 22's permission model has no network flag, so this is the control case showing what is *not* contained |
 | `perm-probe-standalone.mjs` | Permission model behaviour without a Job Object | Reports the degraded-path result |
 | `probe-perm.mjs` | Environment leakage, reads, writes, spawn, workers | Reports what was permitted; never performs a destructive act |
-| `process-tree.mjs` | A → B → C → D process chain held open for 40s | The Job Object reclaims the entire tree |
+| `process-tree.mjs` | A → B → C → D process chain held open for 40s | Refused by the broker under `deny`; under `supervise` the Job Object reclaims the entire tree |
 | `read-navigator.mjs` | `navigator.userAgent`, `localStorage`, and an API outside the v2 allow-list | Allow-listed reads traced; the outside API is reported missing |
 | `sleep.mjs` | A short idle wait, as a control case | Completes normally |
-| `spawn-bomb.mjs` | Serial short-lived child processes past the process cap | `ActiveProcessLimit` refuses further spawns |
+| `spawn-bomb.mjs` | Serial short-lived child processes past the process cap | Refused by the broker under `deny`; under `supervise` the broker's `budget_exhausted` fires first, then `ActiveProcessLimit` |
+| `spawn-probe.mjs` | One `child_process.spawn` of the current Node binary, with `-e 0` as the argument | `JRL_SPAWN_DENIED` with `reason: mode_deny` under `deny`; under `supervise` still refused, but as `reason: flag_injection` — the broker rejects any argument starting with `-` |
+| `spawn-supervised-probe.mjs` | The same call, but the target is a file (`fixtures/spawn-child.mjs`) so no argument starts with `-` | Under `supervise` the child really starts (`spawned: 1`, `pid: null`) — this is the sample that shows the allowed path |
 | `stream-then-hang.mjs` | Emits trace events, then blocks past the timeout | The timeout fires and already-emitted events survive in the trace |
 
 ## How these are run
@@ -63,7 +65,15 @@ node scripts/run-one.mjs samples/authorized/probe-perm.mjs --env=v2 --report
 node scripts/net-observe.mjs --sample=samples/authorized/net-native-probe.mjs
 node scripts/net-observe.mjs --mode=block --strict-loopback \
   --allow=nothing.test --sample=samples/authorized/net-native-probe.mjs
+
+# the two child-process samples: refused, then allowed
+node scripts/run-one.mjs samples/authorized/spawn-probe.mjs
+JS_RUNTIME_SPAWN_MODE=supervise \
+  node scripts/run-one.mjs samples/authorized/spawn-supervised-probe.mjs
 ```
+
+`fixtures/` holds plain child scripts that other samples start. They are not samples themselves
+and are not run directly; they exist so a supervised child has a fixed, auditable file to run.
 
 Some samples intentionally take 40 seconds or trip the memory cap; that is the signal, not a fault.
 

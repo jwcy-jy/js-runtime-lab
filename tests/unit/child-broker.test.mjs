@@ -79,9 +79,9 @@ test('config: numeric fields are floored, and negatives fall back instead of wid
 });
 
 test('denial: carries a stable code, a closed-vocabulary reason, and the target', function () {
-  assert.equal(DENY_REASONS.length, 8);
+  assert.equal(DENY_REASONS.length, 9);
   for (const r of ['mode_deny', 'depth_exceeded', 'budget_exhausted', 'non_node_not_allowed',
-    'shell_not_allowed', 'detached_not_allowed', 'flag_injection', 'sync_not_supported']) {
+    'shell_not_allowed', 'detached_not_allowed', 'flag_injection', 'sync_not_supported', 'no_target']) {
     assert.ok(DENY_REASONS.indexOf(r) >= 0, 'missing reason in vocabulary: ' + r);
   }
   const err = createDenial('flag_injection', { target: 'node', flags: ['--allow-fs-read=*'] });
@@ -208,8 +208,9 @@ test('supervise: spawn is retargeted at the broker-chosen node with the built ar
   assert.equal(call.args[0], NODE_BIN, 'the sample cannot pick the executable');
   const argv = call.args[1];
   assert.equal(argv[0], '--permission');
-  assert.ok(argv.indexOf('x.mjs') > argv.indexOf('--permission'));
+  assert.equal(argv[argv.length - 2], 'x.mjs', 'the script comes after every broker-owned flag');
   assert.equal(argv[argv.length - 1], 'flagless');
+  assert.equal(argv.includes('node'), false, 'the sample-supplied executable must not survive into argv');
   const opts = call.args[2];
   assert.equal(opts.cwd, undefined, 'cwd is always ignored');
   assert.equal(opts.env.A, '1', 'unrelated options survive');
@@ -221,6 +222,16 @@ test('supervise: spawn is retargeted at the broker-chosen node with the built ar
   assert.equal(audit.events[0].details.action, 'spawned');
   assert.ok(audit.events[0].property.indexOf('x.mjs') > 0);
   broker.uninstall();
+});
+
+test('supervise: spawn without a script is refused as no_target', function () {
+  const cp = makeCp();
+  const b = installChildBroker({ config: { mode: 'supervise' }, cp: cp, nodeBin: NODE_BIN, emit: function () {} });
+  // node 没有脚本参数就进 REPL —— 那是一个交互式 shell，比 exec 更难审计。
+  assert.equal(denyReason(function () { cp.spawn('node'); }), 'no_target');
+  assert.equal(denyReason(function () { cp.spawn('node', []); }), 'no_target');
+  assert.equal(cp.calls.length, 0, 'nothing may be started without a target script');
+  b.uninstall();
 });
 
 test('supervise: budget, depth, and non-node targets are refused before any spawn', function () {

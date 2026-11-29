@@ -6,6 +6,46 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-29
+
+### Added
+
+- `packages/child-broker`: child-process policy installed inside the runtime child before the
+  sample is imported. Six entry points wrapped (`spawn`, `spawnSync`, `exec`, `execFile`,
+  `execFileSync`, `fork`); every decision audited as `target: 'child_process'`.
+- `spawn` config section (`mode`, `maxDepth`, `maxSpawns`, `allowNode`) plus the matching
+  `JS_RUNTIME_SPAWN_*` environment variables.
+- `samples/authorized/spawn-probe.mjs`: records what actually happened to a `spawn` call —
+  `JRL_SPAWN_DENIED` (broker), `ERR_ACCESS_DENIED` (permission model), or a live child.
+- `samples/authorized/spawn-supervised-probe.mjs` + `samples/authorized/fixtures/spawn-child.mjs`:
+  the allowed path. Its target is a file, so no argument starts with `-`, and under `supervise`
+  the child really runs.
+- `summary.json` now carries `spawn`, `spawn_spawned`, and `spawn_denied`.
+
+### Changed
+
+- Default child-process policy is `deny`: `spawn` throws `JRL_SPAWN_DENIED` out of the box
+  instead of relying on the caller to set an environment variable.
+- `spawnSync` and `execFileSync` are refused under `supervise` too (`sync_not_supported`):
+  a synchronous call cannot finish the handshake before returning, so keeping it would mean an
+  entry point that looks supervised and never was.
+- `crash-tree.mjs`, `process-tree.mjs`, and `spawn-bomb.mjs` now stop at the broker under the
+  default mode, so the Job Object process cap is only exercised with `spawn.mode=supervise`.
+  Their expected outcomes in `samples/authorized/README.md` say so.
+- `runtime.maxProcesses` below the broker's budget now logs a warning instead of being silently
+  raised: the process cap is the operator's number, not ours to rewrite.
+- `spawn` / `execFile` now treat their first argument as the **script**, not as the executable:
+  the executable is always replaced with the broker's own Node binary. Passing the sample's
+  executable through to `argv` made Node read its own `node.exe` as a script.
+- The refusal vocabulary gained `no_target`: a supervised call with no script would start a
+  REPL, which is an interactive shell by another name.
+
+### Compatibility
+
+- No new dependencies; `dependencies` is still `{}`.
+- `supervise` starts children without a preload yet, so grandchildren are outside every hook.
+  The broker warns on stderr when the mode is enabled; preload and the nonce handshake are next.
+
 ## [1.3.0] - 2026-11-29
 
 ### Added
@@ -209,7 +249,8 @@ First public release.
 - Secrets are never merged into the JSON config; `loadConfig()` exposes only masked values.
 - `.env`, `config/local.json`, keys, certificates, and generated traces are git-ignored and asserted by tests.
 
-[Unreleased]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.0.0...v1.1.0

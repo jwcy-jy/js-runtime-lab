@@ -32,6 +32,7 @@ export const DENY_REASONS = [
   'detached_not_allowed',
   'flag_injection',
   'sync_not_supported',
+  'no_target',
 ];
 
 const NODE_NAMES = new Set(['node', 'node.exe', 'nodejs', 'nodejs.exe']);
@@ -88,6 +89,12 @@ export function isNodeExecutable(cmd, nodeBin) {
 
 export function isFlagLike(token) {
   return typeof token === 'string' && token.length > 0 && token.charAt(0) === '-';
+}
+
+// spawn / execFile 的参数里，第 0 项是脚本，其余是脚本自己的参数。
+function firstScript(args) {
+  const a = Array.isArray(args) ? args[0] : undefined;
+  return typeof a === 'string' && a.length > 0;
 }
 
 // 单个以 - 开头的 token 就足以毁掉整个边界（--allow-fs-read=* 是最贵的一个），
@@ -165,6 +172,9 @@ export function installChildBroker(opts) {
     if (!isNodeExecutable(target, nodeBin)) return { ok: false, reason: 'non_node_not_allowed', target };
     if (state.depth >= cfg.maxDepth) return { ok: false, reason: 'depth_exceeded', target };
     if (state.spawned >= cfg.maxSpawns) return { ok: false, reason: 'budget_exhausted', target };
+    if ((api === 'spawn' || api === 'execFile') && !firstScript(args)) {
+      return { ok: false, reason: 'no_target', target };
+    }
     const sane = sanitizeArgs(args);
     if (!sane.ok) return { ok: false, reason: 'flag_injection', target, flags: sane.rejected };
     return { ok: true, reason: null, target };
@@ -225,8 +235,8 @@ export function installChildBroker(opts) {
     const d = audit(decision, 'spawn', propertyOf(cmd, childArgs));
     if (!decision.ok) throw createDenial(decision.reason, { target: d.target, flags: d.flags });
     const argv = buildSupervisedArgv({
-      target: String(cmd),
-      args: childArgs,
+      target: childArgs[0],
+      args: childArgs.slice(1),
       readPaths: o.readPaths || [],
       writePaths: o.writePaths || [],
       permissionModel: o.permissionModel,
@@ -249,8 +259,8 @@ export function installChildBroker(opts) {
     const d = audit(decision, 'execFile', propertyOf(file, childArgs));
     if (!decision.ok) throw createDenial(decision.reason, { target: d.target, flags: d.flags });
     const argv = buildSupervisedArgv({
-      target: String(file),
-      args: childArgs,
+      target: childArgs[0],
+      args: childArgs.slice(1),
       readPaths: o.readPaths || [],
       writePaths: o.writePaths || [],
       permissionModel: o.permissionModel,

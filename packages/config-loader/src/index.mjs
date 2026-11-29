@@ -177,6 +177,16 @@ function envSwitch(name, current) {
   return current;
 }
 
+// mode 是封闭枚举，envEnum 只认列出来的写法。认不出就保留原值：
+// 把拼错的 supervise 静默升成 supervise 会让人以为改生效了，静默降成 deny 同样会。
+const SPAWN_MODES = ['deny', 'supervise'];
+function envEnum(name, current, allowed) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return current;
+  const s = String(raw).trim().toLowerCase();
+  return allowed.indexOf(s) === -1 ? current : s;
+}
+
 /** Apply supported environment overrides on top of the JSON config. */
 export function applyEnvOverrides(cfg) {
   cfg.runtime = cfg.runtime || {};
@@ -213,6 +223,11 @@ export function applyEnvOverrides(cfg) {
     else if (s === '1' || s === 'true' || s === 'all') cfg.net.native = true;
     else cfg.net.native = s.split(',').map((x) => x.trim()).filter(Boolean);
   }
+  cfg.spawn = cfg.spawn || {};
+  cfg.spawn.mode = envEnum('JS_RUNTIME_SPAWN_MODE', cfg.spawn.mode, SPAWN_MODES);
+  cfg.spawn.maxDepth = envInt('JS_RUNTIME_SPAWN_MAX_DEPTH', cfg.spawn.maxDepth);
+  cfg.spawn.maxSpawns = envInt('JS_RUNTIME_SPAWN_MAX_SPAWNS', cfg.spawn.maxSpawns);
+  cfg.spawn.allowNode = envBool('JS_RUNTIME_SPAWN_ALLOW_NODE', cfg.spawn.allowNode);
   return cfg;
 }
 

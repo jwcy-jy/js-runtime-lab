@@ -33,6 +33,12 @@
     "allowLoopback": true,
     "native": true
   },
+  "spawn": {
+    "mode": "deny",
+    "maxDepth": 1,
+    "maxSpawns": 4,
+    "allowNode": true
+  },
   "rea": {
     "enabled": false,
     "gatewayEntry": "",

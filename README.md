@@ -56,7 +56,7 @@ $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ## Quick start
 
 ```bash
-# unit tests (54 specs across 9 files)
+# unit tests (83 specs across 11 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
@@ -158,7 +158,8 @@ All of these can be supplied through `.env` instead of the shell. Scalar overrid
 `JS_RUNTIME_MAX_EVENT_BYTES`, `JS_RUNTIME_MAX_LOG_BYTES`, `JS_RUNTIME_NET_MODE`,
 `JS_RUNTIME_NET_PASSTHROUGH`, `JS_RUNTIME_NET_ALLOW_HOSTS`, `JS_RUNTIME_NET_MAX_REQUESTS`,
 `JS_RUNTIME_NET_MAX_BODY_BYTES`, `JS_RUNTIME_NET_ALLOW_LOOPBACK`, `JS_RUNTIME_NET_NATIVE`,
-`REA_MCP_ENABLED`, `JS_RUNTIME_CONFIG_LOCAL`.
+`REA_MCP_ENABLED`, `JS_RUNTIME_CONFIG_LOCAL`, `JS_RUNTIME_SPAWN_MODE`,
+`JS_RUNTIME_SPAWN_MAX_DEPTH`, `JS_RUNTIME_SPAWN_MAX_SPAWNS`, `JS_RUNTIME_SPAWN_ALLOW_NODE`.
 
 The two new switches accept the same spellings as the JSON: `JS_RUNTIME_NET_ALLOW_LOOPBACK=off`
 and `JS_RUNTIME_NET_NATIVE=none` mean the same thing as `false` in `config/default.json`.
@@ -342,6 +343,81 @@ layer cannot do is stop code that never goes through these modules. Node 22's pe
 no network flag, so there is no cheaper backstop underneath — the OS-level containment in "Scope and
 intended use" is the part that actually holds when this layer is bypassed.
 
+## Child processes
+
+A sample that calls `child_process.spawn` is a sample that has left the trace: whatever the child
+does is invisible to the observer, and Node 22's permission model only refuses it — it does not
+offer a supervised alternative. v2.0.0 adds one, through a broker installed inside the runtime
+child before the sample is imported.
+
+```json
+"spawn": {
+  "mode": "deny",
+  "maxDepth": 1,
+  "maxSpawns": 4,
+  "allowNode": true
+}
+```
+
+| Mode | Behaviour |
+|---|---|
+| `deny` (default) | Every entry point throws `JRL_SPAWN_DENIED` and writes an audit event with `action: 'denied'`. Nothing is started. |
+| `supervise` | Only Node binaries, only inside the argv the broker builds. `exec`, `shell`, `detached`, sync APIs, and any argument starting with `-` are refused. |
+
+There is no `allow` mode. A switch that turns the boundary off would be copied into someone's
+config file, and the default would stop meaning anything.
+
+Six entry points are wrapped: `spawn`, `spawnSync`, `exec`, `execFile`, `execFileSync`, `fork`.
+`exec` is always refused — it implies a shell. `spawnSync` and `execFileSync` are refused even in
+`supervise`, because a synchronous call cannot complete a handshake before returning; keeping it
+would mean an entry point that looks supervised and never was.
+
+The refusal reason is a closed vocabulary, so a log reader never has to guess:
+
+```
+mode_deny  depth_exceeded  budget_exhausted  non_node_not_allowed
+shell_not_allowed  detached_not_allowed  flag_injection  sync_not_supported  no_target
+```
+
+`no_target` is the one refusal that is easy to get wrong by accident: the first argument to
+`spawn` / `execFile` is the *script*, not the executable — the executable is replaced with the
+broker's own Node binary. A call with no script would start a REPL, which is an interactive
+shell by another name, so it is refused instead.
+
+```bash
+npm run run:one -- samples/authorized/spawn-probe.mjs   # refused, and the trace says why
+```
+
+```
+result.error_code     JRL_SPAWN_DENIED
+result.error_reason   mode_deny
+events.jsonl          target: 'child_process'  status: 'blocked'  reason: 'mode_deny'
+summary.json          spawn_denied: 1
+```
+
+**What moved.** Because the broker refuses before the Job Object ever sees the request, three
+samples that used to exercise the process cap now exercise the broker instead: `crash-tree.mjs`,
+`process-tree.mjs`, and `spawn-bomb.mjs` all stop at `JRL_SPAWN_DENIED` under the default mode.
+That is the intended direction — whichever guard stands first is the one you observe — but it means
+the process-cap path is only reachable with `spawn.mode` set to `supervise`.
+
+**What this does not cover yet.** `supervise` currently starts the child without a preload, so a
+grandchild runs outside both the net observer and the broker. The broker prints a warning on
+stderr when you turn it on. Preload, nonce handshake, and environment scrubbing land in the next
+commit; until then `deny` is the only mode with a complete story.
+
+`supervise` also still sits behind Node's own permission model, which has no policy for child
+processes — only `--allow-child-process`, on or off. With the shipped `runtime.allowChildProcess:
+false` the broker approves the call and the runtime still refuses it with `ERR_ACCESS_DENIED`; the
+child re-checks `process.permission.has('child')` and warns about exactly that. Set
+`runtime.allowChildProcess: true` to see a supervised child actually run — and note that once you
+do, the sample holds a permission the broker does not own until the preload lands.
+
+`syncBuiltinESMExports()` is called after patching, so `import { spawn } from 'node:child_process'`
+at the top of a sample still reaches the broker. A sample that copies the reference into a local
+const before the patch is a different matter — that is plain JavaScript value capture, and only
+ordering the broker before the sample import defends against it.
+
 ## Repository layout
 
 ```
@@ -359,6 +435,7 @@ packages/
                      index.mjs   fetch / XMLHttpRequest
                      native.mjs  node:net / http / https / dgram / dns
                      policy.mjs  the single allow/deny rule
+  child-broker/      child_process policy (deny and supervise modes)
   trace-schema/      hand-written schema checks + redact()
   policy-engine/     shim review (allow mock / deny system, file, network)
   adapters/          dsh-mcp / rea-v8-inspector / rea-gateway

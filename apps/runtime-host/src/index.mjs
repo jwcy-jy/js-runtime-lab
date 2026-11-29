@@ -13,6 +13,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInSandbox, probeSandbox } from './sandbox/runner.mjs';
 import { loadConfig as loadResolvedConfig } from '../../../packages/config-loader/src/index.mjs';
+// 取别名：本文件里 activeProcessLimit 已经是一个局部变量（Job Object 的进程上限），
+// 同名导入会被 TDZ 静默遮蔽，调用时报 not a function 而不是导入失败 —— 那种报错看不出根因。
+import { activeProcessLimit as brokerProcessLimit } from '../../../packages/child-broker/src/index.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CHILD = path.join(__dirname, 'child.mjs');
@@ -86,6 +89,33 @@ export function nativeSwitchToEnv(value) {
   return String(value);
 }
 
+// spawn.mode 是封闭枚举。写错的一律当 deny —— 这是安全侧的唯一正确兜底方向：
+// 配置拼错时宁可多拦，也不能因为一个笔误把沙箱敞开。
+export const SPAWN_MODES = ['deny', 'supervise'];
+export function normalizeSpawnMode(value) {
+  const s = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return SPAWN_MODES.indexOf(s) === -1 ? 'deny' : s;
+}
+
+/**
+ * 把 config.spawn 翻译成子进程认识的那组 JRL_SPAWN_* 环境变量。
+ * 与 buildNetEnv 同构、同样抽成纯函数：映射错位时子进程会照着一个
+ * 父进程从未校验过的策略运行，而这种不一致在 trace 里看起来完全正常。
+ * JRL_SPAWN_DEPTH 由父进程写死为 0，往下每一代由 broker 自己加一。
+ * @param {object} [spawnCfg]
+ * @returns {Record<string,string>}
+ */
+export function buildSpawnEnv(spawnCfg) {
+  const s = spawnCfg || {};
+  return {
+    JRL_SPAWN_MODE: normalizeSpawnMode(s.mode),
+    JRL_SPAWN_MAX_DEPTH: String(s.maxDepth == null ? 1 : s.maxDepth),
+    JRL_SPAWN_MAX_SPAWNS: String(s.maxSpawns == null ? 4 : s.maxSpawns),
+    JRL_SPAWN_ALLOW_NODE: s.allowNode === false ? '0' : '1',
+    JRL_SPAWN_DEPTH: '0',
+  };
+}
+
 // 并发闸门（修 D-14）
 let running = 0;
 const waiters = [];
@@ -131,6 +161,7 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
   const rt = (cfg && cfg.runtime) || {};
   const tr = (cfg && cfg.trace) || {};
   const netCfg = (cfg && cfg.net) || {};
+  const spawnCfg = (cfg && cfg.spawn) || {};
   const node = rt.node || process.execPath;
   if (!node) {
     throw new Error('[js-runtime-lab] no Node runtime resolved. Set JS_RUNTIME_NODE or runtime.node in config/local.json.');
@@ -159,7 +190,25 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       JRL_TRACE_DIR: path.resolve(traceDir),
       // P2/P4 网络观测：整段配置翻译成子进程可读的环境变量
       ...buildNetEnv(netCfg),
+      // v2.0.0 子进程策略：同样只传策略，读写路径单独给
+      ...buildSpawnEnv(spawnCfg),
+      JRL_PERMISSION_MODEL: rt.permissionModel === false ? '0' : '1',
+      JRL_SPAWN_READ_PATHS: PROJECT_ROOT,
+      JRL_SPAWN_WRITE_PATHS: path.resolve(traceDir),
     });
+
+    // 两道限额互不知情：broker 按 1 + maxSpawns x maxDepth 记账，Job Object 按
+    // runtime.maxProcesses 硬截。Job 的额度更小时，样本撞到的是 SPAWN_THROW UNKNOWN
+    // 这种无可读性的错误 —— 所以这里只告警，不擅自改用户设的数字。
+    if (normalizeSpawnMode(spawnCfg.mode) === 'supervise') {
+      const needed = brokerProcessLimit(spawnCfg.maxSpawns, spawnCfg.maxDepth);
+      if (rt.maxProcesses && rt.maxProcesses < needed) {
+        log.warn(
+          { taskId, maxProcesses: rt.maxProcesses, needed },
+          'runtime.maxProcesses is below what the child broker budgets; samples hit the Job Object cap before budget_exhausted',
+        );
+      }
+    }
 
     const sandboxResult = await runInSandbox({
       node,
@@ -213,6 +262,10 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       sandbox_read_error: sandboxResult.readError || '',
       net: (final && final.net) || null,
       net_requests: (final && final.net && final.net.requests) || 0,
+      // 子进程策略的可读证据：denied > 0 说明 broker 真的拦了，而不是只装了个空壳。
+      spawn: (final && final.spawn) || null,
+      spawn_spawned: (final && final.spawn && final.spawn.spawned) || 0,
+      spawn_denied: (final && final.spawn && final.spawn.denied) || 0,
     };
 
     // 整文件覆写，避免多次运行累积污染（修 D-11）
@@ -233,6 +286,7 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       events_path: eventsPath,
       error: sandboxResult.sandboxUnavailable ? sandboxResult.readError : (final && final.error) || null,
       net: (final && final.net) || null,
+      spawn: (final && final.spawn) || null,
     }, null, 2) + '\n', 'utf8');
 
     log.info({ taskId, status, events: events.length, ms: summary.duration_ms, sandbox: sandboxResult.sandbox }, 'task done');

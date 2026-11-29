@@ -1,0 +1,8 @@
+{
+  "name": "@js-runtime-lab/child-broker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.mjs",
+  "description": "Supervised child-process broker: the sample may request a child, but only the broker decides how it starts."
+}

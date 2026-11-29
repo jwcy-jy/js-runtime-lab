@@ -261,3 +261,22 @@ test('native: guard 抛异常时 hook 仍还原（不留半包装状态）', () 
   } finally { hooks.uninstall(); }
   assert.equal(http.request, before);
 });
+// ---------------- property 格式 ----------------
+
+// property 是审计记录里唯一给人读的字段，原生层的 method 允许为空。
+// 曾经用 rec.method + ' ' + rec.url 拼，空 method 会留下前导空格（" tcp://..."），
+// 下游按空格切分谓词时会拿到一个空串。这里钉死两种形态，避免以后又被拼回去。
+test('native: 空 method 不产生前导空格，非空 method 保持「谓词 目标」', () => {
+  const h = harness(BLOCK_ALL);
+  try {
+    try { net.connect(80, 'evil.test'); } catch (_) {}
+    try { http.request({ host: 'evil.test', port: 80 }); } catch (_) {}
+    const props = h.events.map((e) => e.property);
+    const netProp = props.find((p) => p.indexOf('tcp://') >= 0);
+    const httpProp = props.find((p) => p.indexOf('http://') >= 0);
+    assert.ok(netProp, 'net.connect 必须留下一条属性');
+    assert.equal(netProp, netProp.trim(), 'property 不得带前导或尾随空格');
+    assert.equal(netProp.indexOf(' '), -1, 'net 没有谓词，属性里就该只有目标');
+    assert.ok(httpProp && httpProp.startsWith('GET '), 'http 的谓词必须保留');
+  } finally { h.net.uninstall(); }
+});

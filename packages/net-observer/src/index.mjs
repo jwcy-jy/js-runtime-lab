@@ -294,7 +294,10 @@ export function installNetObserver(opts) {
       };
       if (rec.body_preview) d.body_preview = rec.body_preview;
       if (extra) { for (const k of Object.keys(extra)) d[k] = extra[k]; }
-      emit(rec.kind, rec.method + ' ' + rec.url, phase, extra && extra.blocked ? 'blocked' : 'observed', d);
+      // method 可能为空：net.connect 没有 HTTP 谓词，凭空补一个会把审计写成「 tcp://...」
+      // 这种带前导空格的属性名。空就整段省掉，让 property 始终是「谓词 目标」或「目标」。
+      const property = rec.method ? rec.method + ' ' + rec.url : rec.url;
+      emit(rec.kind, property, phase, extra && extra.blocked ? 'blocked' : 'observed', d);
       return true;
     } catch (e) {
       try { log('[net] record failed: ' + ((e && e.message) || e)); } catch (_) {}

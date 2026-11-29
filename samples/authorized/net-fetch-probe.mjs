@@ -28,17 +28,28 @@ export default async function run() {
     out.post = { error: e.code || (e && e.message) || 'unknown' };
   }
 
-  // 3) XMLHttpRequest
-  out.xhr = await new Promise((resolve) => {
-    const xhr = new XMLHttpRequest();
-    const states = [];
-    xhr.onreadystatechange = () => states.push(xhr.readyState);
-    xhr.onload = () => resolve({ status: xhr.status, states, head: String(xhr.responseText).slice(0, 60) });
-    xhr.onerror = () => resolve({ status: xhr.status, states, error: 'network_error' });
-    xhr.open('GET', 'https://api.example.com/v1/xhr-probe');
-    xhr.setRequestHeader('x-lab', 'probe');
-    xhr.send();
-  });
+  // 3) XMLHttpRequest —— 先探能力，不假定它存在。
+  //    原生 Node 没有这个对象，观测层按约定不会伪造它（伪造会让样本误判自己的能力），
+  //    所以这里必须先看 typeof，否则直接 ReferenceError 把整轮观测打断。
+  //    要测 XHR 分支，由宿主或测试自行注入 polyfill。
+  if (typeof XMLHttpRequest !== 'function') {
+    out.xhr = { skipped: 'XMLHttpRequest not present in this environment' };
+  } else {
+    out.xhr = await new Promise((resolve) => {
+      const xhr = new XMLHttpRequest();
+      const states = [];
+      xhr.onreadystatechange = () => states.push(xhr.readyState);
+      xhr.onload = () => resolve({ status: xhr.status, states, head: String(xhr.responseText).slice(0, 60) });
+      xhr.onerror = () => resolve({
+        status: xhr.status,
+        states,
+        error: (xhr._blockedError && xhr._blockedError.code) || 'network_error',
+      });
+      xhr.open('GET', 'https://api.example.com/v1/xhr-probe');
+      xhr.setRequestHeader('x-lab', 'probe');
+      xhr.send();
+    });
+  }
 
   // 4) window.fetch —— 验证叠层 Proxy 是否把 hook 透到 window 上
   try {

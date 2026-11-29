@@ -6,6 +6,48 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-29
+
+### Added
+
+- **Block enforcement (P3)** — `net.mode: 'block'` now denies egress through a single policy module
+  instead of inline `mode === 'block'` checks in two places.
+  - `packages/net-observer/src/policy.mjs` (`decide` / `isHostAllowed` / `normalizeHosts` /
+    `buildBlockError` / `auditBlocked`) is the only place the allow/deny rule lives. Both the
+    `fetch` and `XMLHttpRequest` paths call it; neither re-implements host matching.
+  - Empty `allowHosts` in block mode means **deny everything**, and `decide()` reports it as a
+    distinct reason (`allowlist_empty`) rather than leaving the disagreement implicit.
+  - An audit event with `action: 'blocked'`, `host`, `reason`, `transport: 'denied'` and an explicit
+    `at` timestamp is emitted *before* the request fails. `at` is written into the details instead of
+    relying on the emitter to stamp one, so the audit survives a different emitter.
+  - `fetch` rejects with `TypeError` carrying `code: 'JRL_NET_BLOCKED'`, `host` and `at`. It never
+    resolves to `undefined`.
+  - `XMLHttpRequest` fires `readyState 4` then `error` / `loadend`, and exposes the same error on
+    `xhr._blockedError` so a caller that only listens for `error` can still learn the cause.
+
+### Fixed
+
+- **Audit failure no longer un-blocks a request.** `record()` used to call `emit()` directly; when
+  the emitter threw, the stack unwound between "decision made" and "block error thrown", so the
+  caller received the audit exception instead of `JRL_NET_BLOCKED` — a security action silently
+  degraded into the wrong error. `record()` now contains its own failure, logs it, and returns.
+
+### Changed
+
+- **`XMLHttpRequest` is no longer fabricated.** The observer used to install a synthetic XHR class
+  into `globalThis` unconditionally, even though Node 22 has no such object. A sample could then call
+  `XMLHttpRequest`, get our implementation, and receive fabricated statuses, timings and error codes
+  with no way to tell them from a real one. The hook is now installed only when the environment
+  already provides `XMLHttpRequest`; otherwise nothing is created and `stats.xhrHooked` is `false`, so
+  a report can state plainly that XHR egress was a blind spot for that run.
+- `samples/authorized/net-fetch-probe.mjs` probes `typeof XMLHttpRequest` before using it and reports
+  a skip instead of throwing a `ReferenceError` that aborted the whole run.
+
+### Compatibility
+
+- `net.mode` still defaults to `off`; nothing changes for an existing v1.1.0 configuration. Tests
+  that need XHR now inject a polyfill themselves instead of relying on the observer to invent one.
+
 ### Fixed
 
 - **The demo can no longer exit 0 when the sandbox is broken.** `scripts/run-demo.mjs` used to
@@ -110,6 +152,7 @@ First public release.
 - Secrets are never merged into the JSON config; `loadConfig()` exposes only masked values.
 - `.env`, `config/local.json`, keys, certificates, and generated traces are git-ignored and asserted by tests.
 
-[Unreleased]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/jwcy-jy/js-runtime-lab/releases/tag/v1.0.0

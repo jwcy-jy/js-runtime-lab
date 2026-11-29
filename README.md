@@ -201,6 +201,12 @@ Sample code that tries to reach the network is recorded, not silently allowed an
 broken. The layer hooks `fetch` and `XMLHttpRequest` and emits `network_request` /
 `network_response` events into the same trace as every other observation.
 
+`XMLHttpRequest` is hooked **only when the environment already provides it**. Node 22 has no such
+object, and the observer does not invent one: fabricating it would let a sample call an
+`XMLHttpRequest` that is not real and receive statuses, timings and error codes indistinguishable
+from a genuine response. When it is absent, `stats.xhrHooked` is `false` and the run says so —
+treat that as a stated blind spot rather than a silent gap. To observe XHR, inject a polyfill first.
+
 ```bash
 npm run net:observe                       # record + synthesise, nothing leaves the machine
 npm run net:observe -- --passthrough      # record + really send the request
@@ -211,7 +217,7 @@ npm run net:block -- --allow=example.com  # record + deny every other host
 |---|---|
 | `off` | no hook installed. Identical to pre-P2 behaviour, and the default. |
 | `observe` | every request is recorded. The sample receives a synthetic `200` with a small JSON body, so it keeps running instead of dying on a DNS error. Set `net.passthrough: true` to also send it for real. |
-| `block` | recorded, then checked against `net.allowHosts`. Rejected requests fail with `err.code === 'JRL_NET_BLOCKED'`, so the sample takes its own error branch. An empty allow list denies everything. |
+| `block` | recorded, then checked against `net.allowHosts`. Rejected requests fail with `err.code === 'JRL_NET_BLOCKED'`, so the sample takes its own error branch. An empty allow list denies everything. Every decision goes through `packages/net-observer/src/policy.mjs`; a blocked request emits an `action: 'blocked'` audit event with `host`, `reason` and `at` **before** it fails. |
 
 What a run prints:
 

@@ -22,6 +22,24 @@ function harness(config) {
   return { net, events, logs };
 }
 
+// 原生 Node 没有 XMLHttpRequest。按 A 方案的约定，观测层不再伪造它，
+// 所以「要测 XHR」的用例必须自己先把 polyfill 注入环境 —— 这正是单元测试该做的事：
+// 构造它要的前置条件，而不是让被测代码替它造一个。
+// 这里的 stub 只声明能力，具体行为全由 net-observer 的包装接管。
+class XhrPolyfill {
+  constructor() { throw new Error('polyfill stub: net-observer should have wrapped this'); }
+}
+
+function withXhrPolyfill() {
+  const had = Object.prototype.hasOwnProperty.call(globalThis, 'XMLHttpRequest');
+  const prev = globalThis.XMLHttpRequest;
+  globalThis.XMLHttpRequest = XhrPolyfill;
+  return function restore() {
+    if (had) globalThis.XMLHttpRequest = prev;
+    else delete globalThis.XMLHttpRequest;
+  };
+}
+
 test('observe: fetch 被记录且返回合成响应，不发真包', async () => {
   const h = harness({ mode: 'observe', sensitiveKeys: KEYS });
   try {
@@ -82,9 +100,11 @@ test('block: allowHosts 内放行，域外以 JRL_NET_BLOCKED 拒绝', async () 
   } finally { h.net.uninstall(); }
 });
 
-test('observe: XMLHttpRequest 走完 1 -> 4 并触发 onload', async () => {
+test('observe: 注入 XHR polyfill 后走完 1 -> 4 并触发 onload', async () => {
+  const restore = withXhrPolyfill();
   const h = harness({ mode: 'observe', sensitiveKeys: KEYS });
   try {
+    assert.equal(h.net.stats.xhrHooked, true, '有 polyfill 时应当挂上 XHR 钩子');
     const seen = [];
     const result = await new Promise((resolve) => {
       const xhr = new XMLHttpRequest();
@@ -102,6 +122,18 @@ test('observe: XMLHttpRequest 走完 1 -> 4 并触发 onload', async () => {
     assert.equal(req[0].target, 'XMLHttpRequest');
     assert.equal(req[0].details.host, 'example.com');
     assert.equal(req[0].details.headers['x-lab'], 'probe');
+  } finally { h.net.uninstall(); restore(); }
+});
+
+test('observe: 环境没有 XMLHttpRequest 时不伪造，stats.xhrHooked 为 false', async () => {
+  // 前提校验：这个断言本身就是契约的一部分 —— 原生 Node 不该有这个对象。
+  const before = Object.prototype.hasOwnProperty.call(globalThis, 'XMLHttpRequest');
+  const h = harness({ mode: 'observe', sensitiveKeys: KEYS });
+  try {
+    if (!before) {
+      assert.equal(typeof globalThis.XMLHttpRequest, 'undefined', '必须是 undefined，而不是一个假类');
+    }
+    assert.equal(h.net.stats.xhrHooked, false, '没有 polyfill 时不应声称挂了 XHR 钩子');
   } finally { h.net.uninstall(); }
 });
 

@@ -16,6 +16,7 @@
 
 import { Buffer } from 'node:buffer';
 import { performance as nativePerformance } from 'node:perf_hooks';
+import { decide, normalizeHosts, buildBlockError, auditBlocked } from './policy.mjs';
 
 export const NET_MODES = ['off', 'observe', 'block'];
 
@@ -106,7 +107,7 @@ export function installNetObserver(opts) {
     return { installed: false, mode: 'off', uninstall() {}, stats: emptyStats('off') };
   }
 
-  const allowHosts = (cfg.allowHosts || []).map((s) => String(s).toLowerCase());
+  const allowHosts = normalizeHosts(cfg.allowHosts);
   const sensitive = (cfg.sensitiveKeys || []).map((s) => String(s).toLowerCase());
   const maxRequests = Math.max(1, Number(cfg.maxRequests) || 200);
   const maxBodyBytes = Math.max(16, Number(cfg.maxBodyBytes) || 2048);
@@ -127,6 +128,12 @@ export function installNetObserver(opts) {
     } catch (_) {}
   }
 
+  // 环境探测必须在 stats 之前：xhrHooked 就是从这里取的，放后面会踩 TDZ。
+  const hadFetch = typeof globalThis.fetch === 'function';
+  const hadXHR = typeof globalThis.XMLHttpRequest === 'function';
+  const originalFetch = hadFetch ? globalThis.fetch : null;
+  const originalXHR = hadXHR ? globalThis.XMLHttpRequest : null;
+
   const stats = {
     mode,
     passthrough: cfg.passthrough === true,
@@ -137,24 +144,16 @@ export function installNetObserver(opts) {
     errors: 0,
     truncated: false,
     nativePerformance: restoreNativePerformance,
+    // 明确的「有没有挂 XHR」信号：false 表示环境里本来就没有 XMLHttpRequest，
+    // 我们没有伪造它，因此这一轮的 XHR 出站是观测盲区。报告要能说清这一点。
+    xhrHooked: hadXHR,
     hosts: [],
   };
   const hostSet = new Set();
 
-  const hadFetch = typeof globalThis.fetch === 'function';
-  const hadXHR = typeof globalThis.XMLHttpRequest === 'function';
-  const originalFetch = hadFetch ? globalThis.fetch : null;
-  const originalXHR = hadXHR ? globalThis.XMLHttpRequest : null;
-
-  function hostAllowed(host) {
-    if (!allowHosts.length) return false;
-    const h = String(host || '').toLowerCase();
-    const bare = h.split(':')[0];
-    for (const a of allowHosts) {
-      if (h === a || bare === a) return true;
-      if (h.endsWith('.' + a) || bare.endsWith('.' + a)) return true;
-    }
-    return false;
+  // 判定规则只在 policy.mjs 里，这里不复制第二份。
+  function decideFor(host) {
+    return decide({ mode, host, allowHosts });
   }
 
   function isSensitiveName(name) {
@@ -211,20 +210,31 @@ export function installNetObserver(opts) {
     };
   }
 
+  // record 不允许抛。
+  // 审计是旁路：它写不进去最多丢一条记录，绝不能反过来改变请求的命运。
+  // 曾经这里直接调 emit，emit 一抛，调用栈就在「判定完成、还没抛拦截错误」之间炸开 ——
+  // 拦截动作本身发生了，但抛出去的是审计故障，调用方看到的错误码完全不对。
+  // 那条路径正是「审计失败 == 放行」的来源，所以修在这里，一处封死。
   function record(rec, phase, extra) {
-    const d = {
-      mode,
-      kind: rec.kind,
-      method: rec.method,
-      url: rec.url,
-      host: rec.host,
-      header_names: rec.header_names,
-      headers: rec.headers,
-      body_bytes: rec.body_bytes,
-    };
-    if (rec.body_preview) d.body_preview = rec.body_preview;
-    if (extra) { for (const k of Object.keys(extra)) d[k] = extra[k]; }
-    emit(rec.kind, rec.method + ' ' + rec.url, phase, extra && extra.blocked ? 'blocked' : 'observed', d);
+    try {
+      const d = {
+        mode,
+        kind: rec.kind,
+        method: rec.method,
+        url: rec.url,
+        host: rec.host,
+        header_names: rec.header_names,
+        headers: rec.headers,
+        body_bytes: rec.body_bytes,
+      };
+      if (rec.body_preview) d.body_preview = rec.body_preview;
+      if (extra) { for (const k of Object.keys(extra)) d[k] = extra[k]; }
+      emit(rec.kind, rec.method + ' ' + rec.url, phase, extra && extra.blocked ? 'blocked' : 'observed', d);
+      return true;
+    } catch (e) {
+      try { log('[net] record failed: ' + ((e && e.message) || e)); } catch (_) {}
+      return false;
+    }
   }
 
   function shouldRecord() {
@@ -251,18 +261,12 @@ export function installNetObserver(opts) {
     return new Response(synthBodyFor(rec.method, status), { status, statusText: 'OK', headers });
   }
 
-  function blockError(rec) {
-    const err = new TypeError('fetch failed: blocked by net policy');
-    err.code = 'JRL_NET_BLOCKED';
-    err.cause = new Error('host "' + (rec.host || '(unknown)') + '" is not in net.allowHosts');
-    return err;
-  }
-
   // ---------------- fetch ----------------
   async function hookedFetch(input, init) {
     const rec = describe(input, init, 'fetch');
     const started = Date.now();
-    const allowed = mode === 'block' ? hostAllowed(rec.host) : true;
+    const decision = decideFor(rec.host);
+    const allowed = decision.action === 'allow';
     const willRecord = shouldRecord();
     stats.requests++;
     bumpHost(rec.host);
@@ -274,12 +278,24 @@ export function installNetObserver(opts) {
     }
 
     if (!allowed) {
+      const at = Date.now();
       stats.blocked++;
-      if (willRecord) {
-        record(rec, 'network_response', { transport: 'denied', blocked: true, status_code: 0, duration_ms: Date.now() - started });
+      // 审计先行，且必须「先于抛错完成」。
+      // 内层 try 的原因是：审计链自己出错时不能把拦截吞掉 —— 那是把安全动作
+      // 变成了放行的借口。审计失败最多丢一条记录，拦截必须照常发生。
+      try {
+        if (willRecord) {
+          record(rec, 'network_response', auditBlocked(rec, at, {
+            mode, reason: decision.reason, durationMs: at - started,
+          }));
+        }
+        log('[net] BLOCKED ' + rec.method + ' ' + rec.url + '  (' + decision.reason + ')');
+      } catch (auditErr) {
+        try { log('[net] audit failed for blocked request: ' + ((auditErr && auditErr.message) || auditErr)); } catch (_) {}
       }
-      log('[net] BLOCKED ' + rec.method + ' ' + rec.url + '  (host not in allowHosts)');
-      throw blockError(rec);
+      // 直接 throw 在 async 函数里就等于返回 rejected promise，调用方拿到的是 Error，
+      // 而不是 undefined —— 后者会让上游 await 出一个空值，把真正的原因彻底掩盖掉。
+      throw buildBlockError(rec, at, decision.reason);
     }
 
     if (cfg.passthrough === true && originalFetch) {
@@ -395,7 +411,8 @@ export function installNetObserver(opts) {
         this._sent = true;
         const rec = describe({ url: this._url, method: this._method, headers: this._headers }, { body }, 'XMLHttpRequest');
         const started = Date.now();
-        const allowed = mode === 'block' ? hostAllowed(rec.host) : true;
+        const decision = decideFor(rec.host);
+        const allowed = decision.action === 'allow';
         const willRecord = shouldRecord();
         stats.requests++;
         bumpHost(rec.host);
@@ -409,12 +426,25 @@ export function installNetObserver(opts) {
         const finish = () => {
           if (this._aborted) return;
           if (!allowed) {
+            const at = Date.now();
             stats.blocked++;
+            // 审计必须在 error 事件之前落地。原因：样本的 onerror 回调一跑，
+            // 它的错误分支可能立刻结束进程或再发别的请求，那时再补审计就已经乱了序。
+            // 内层 try 同理 —— 审计坏了不能导致这条请求被当成放行。
+            try {
+              if (willRecord) {
+                record(rec, 'network_response', auditBlocked(rec, at, {
+                  mode, reason: decision.reason, durationMs: at - started,
+                }));
+              }
+              log('[net] BLOCKED XHR ' + this._method + ' ' + this._url + '  (' + decision.reason + ')');
+            } catch (auditErr) {
+              try { log('[net] audit failed for blocked XHR: ' + ((auditErr && auditErr.message) || auditErr)); } catch (_) {}
+            }
             this.status = 0;
             this.statusText = '';
-            if (willRecord) record(rec, 'network_response', { transport: 'denied', blocked: true, status_code: 0, duration_ms: Date.now() - started });
-            log('[net] BLOCKED XHR ' + this._method + ' ' + this._url + '  (host not in allowHosts)');
             this._setReadyState(4);
+            this._blockedError = buildBlockError(rec, at, decision.reason);
             this._fire('error');
             this._fire('loadend');
             return;
@@ -447,14 +477,22 @@ export function installNetObserver(opts) {
     };
   }
 
-  const XHRClass = makeXHRClass();
+  // XHR 钩子只在环境本来就有 XMLHttpRequest 时挂。
+  // 原生 Node 没有这个对象；凭空造一个挂上去会让样本误判自己的能力 —— 它一旦调用，
+  // 走的是我们的合成实现，得到的响应、时序、错误码全是假的，而样本与读者都无从分辨。
+  // 观测的前提是「不改变被测对象能看见的世界」，所以这里宁可不挂。
+  // 需要 XHR 观测时，由调用方先注入 polyfill，我们再包一层。
+  const XHRClass = hadXHR ? makeXHRClass() : null;
 
   Object.defineProperty(globalThis, 'fetch', { value: hookedFetch, configurable: true, writable: true, enumerable: true });
-  Object.defineProperty(globalThis, 'XMLHttpRequest', { value: XHRClass, configurable: true, writable: true, enumerable: true });
+  if (hadXHR) {
+    Object.defineProperty(globalThis, 'XMLHttpRequest', { value: XHRClass, configurable: true, writable: true, enumerable: true });
+  }
 
   // 让 window.fetch / window.XMLHttpRequest 也能取到（env-core 的白名单里没有这两个名字，
   // 所以用叠层 Proxy 直通，不改 env-core 的版本定义）。
-  const extraWindow = { fetch: hookedFetch, XMLHttpRequest: XHRClass };
+  const extraWindow = { fetch: hookedFetch };
+  if (hadXHR) extraWindow.XMLHttpRequest = XHRClass;
   const windowRef = globalThis.window;
   if (windowRef) {
     const layered = layerWith(windowRef, extraWindow);
@@ -489,5 +527,5 @@ export function installNetObserver(opts) {
 }
 
 function emptyStats(mode) {
-  return { mode, passthrough: false, requests: 0, blocked: 0, synthesized: 0, passedThrough: 0, errors: 0, truncated: false, hosts: [] };
+  return { mode, passthrough: false, requests: 0, blocked: 0, synthesized: 0, passedThrough: 0, errors: 0, truncated: false, xhrHooked: false, hosts: [] };
 }

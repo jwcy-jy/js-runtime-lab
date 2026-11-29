@@ -225,7 +225,7 @@ What a run prints:
 [js-runtime-lab] net mode      : observe
 [js-runtime-lab] passthrough   : no (synthetic responses only)
 [js-runtime-lab] task status   : completed   sandbox: job-object   exit_code: 0
-[js-runtime-lab] events        : 9 total, 4 network requests
+[js-runtime-lab] events        : 7 total, 3 network requests
 
   #   KIND           METHOD HOST                     PATH / STATUS
   1   fetch          GET    api.example.com          /v1/config?app=jrl-demo   [synthetic 200]
@@ -233,10 +233,17 @@ What a run prints:
   2   fetch          POST   collector.example.net    /v1/beacon   [synthetic 200]
       body 56B  {"event":"demo","page":"/index.html","ts":1700000000000}
       headers content-type
+  3   fetch          GET    api.example.com          /v1/via-window   [synthetic 200]
 
 [js-runtime-lab] distinct hosts: api.example.com, collector.example.net
-[js-runtime-lab] net stats     : requests=4 synthetic=4 passthrough=0 blocked=0 errors=0
+[js-runtime-lab] net stats     : requests=3 synthetic=3 passthrough=0 blocked=0 errors=0
+[js-runtime-lab] xhr           : not hooked (environment has no XMLHttpRequest; nothing was fabricated)
 ```
+
+Under `--mode=block --allow=example.com` the middle request reads
+`[BLOCKED (host_not_allowlisted)]` instead, and the counters go `synthetic=2 blocked=1`. The
+sample takes the `JRL_NET_BLOCKED` branch and still finishes, which is the point: a denial is a
+result the sample has to handle, not a crash that hides everything after it.
 
 Header values and bodies are redacted before they reach the trace. A header whose name contains
 one of `net.sensitiveKeys` is stored as `[REDACTED]`; a body containing one of them is replaced with

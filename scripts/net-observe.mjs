@@ -6,7 +6,7 @@
 //   node scripts/net-observe.mjs --mode=block --allow=example.com  # 记录 + 按白名单拦截
 //   node scripts/net-observe.mjs --mode=off      # 对照组：什么都不装
 //
-// 这个脚本只做观测，不改样本结果。block 模式是下一步的事，这里先能跑通。
+// block 模式下被拒的请求会先发一条 action:'blocked' 审计事件再失败，所以这里能看到拒绝理由。
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -89,7 +89,7 @@ if (!requests.length) {
     const match = responses.find((r) => (r.details || {}).kind === d.kind && (r.details || {}).url === d.url);
     const rd = (match && match.details) || {};
     const tail = rd.blocked
-      ? 'BLOCKED'
+      ? 'BLOCKED (' + (rd.reason || 'denied') + ')'
       : (rd.transport === 'synthetic' ? 'synthetic ' + rd.status_code : (rd.status_code ? String(rd.status_code) : 'pending'));
     console.log('  ' + pad(i + 1, width.n) + ' ' + pad(d.kind, width.kind) + ' ' + pad(d.method, width.method) + ' ' + pad(d.host, width.host) + ' ' + target + '   [' + tail + ']');
     if (d.body_bytes) console.log('  ' + ' '.repeat(width.n) + ' ' + 'body ' + d.body_bytes + 'B  ' + (d.body_preview || '').replace(/\s+/g, ' ').slice(0, 90));
@@ -105,6 +105,11 @@ if (summary.net) {
   console.log(TAG + ' net stats     : requests=' + n.requests + ' synthetic=' + n.synthesized +
     ' passthrough=' + n.passedThrough + ' blocked=' + n.blocked + ' errors=' + n.errors +
     (n.truncated ? ' truncated=true' : ''));
+  // xhrHooked=false 表示环境本来没有 XMLHttpRequest，观测层没有伪造它 ——
+  // 这轮 XHR 出站属于明示盲区，报告里要能看出来，不能当成「没有 XHR 流量」。
+  if (n.xhrHooked === false) {
+    console.log(TAG + ' xhr           : not hooked (environment has no XMLHttpRequest; nothing was fabricated)');
+  }
 }
 
 // 样本自己报的结果：能看出合成响应是否让它继续跑完

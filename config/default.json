@@ -37,7 +37,8 @@
     "mode": "deny",
     "maxDepth": 1,
     "maxSpawns": 4,
-    "allowNode": true
+    "allowNode": true,
+    "handshakeTimeoutMs": 2000
   },
   "rea": {
     "enabled": false,

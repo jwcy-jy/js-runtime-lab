@@ -3,7 +3,11 @@
 
 import { pathToFileURL } from 'node:url';
 import { installNetObserver } from '../../../packages/net-observer/src/index.mjs';
-import { installChildBroker } from '../../../packages/child-broker/src/index.mjs';
+import { installChildBroker, defaultPreloadUrl } from '../../../packages/child-broker/src/index.mjs';
+
+// 孙进程的 preload 与本文件同仓：broker 会用 --import 把它塞进下一代的 argv。
+// 路径在这里解析一次，子进程里只做 URL 拼接（preload.mjs 自己 import net-observer）。
+const PRELOAD_URL = defaultPreloadUrl();
 const SAMPLE = process.env.JRL_SAMPLE;
 const ENV_VERSION = process.env.JRL_ENV_VERSION || 'v2';
 const PROXY_OBSERVER = process.env.JRL_PROXY_OBSERVER;
@@ -39,6 +43,7 @@ const SPAWN_CONFIG = {
   maxDepth: Number(process.env.JRL_SPAWN_MAX_DEPTH || 1),
   maxSpawns: Number(process.env.JRL_SPAWN_MAX_SPAWNS || 4),
   allowNode: process.env.JRL_SPAWN_ALLOW_NODE !== '0',
+  handshakeTimeoutMs: Number(process.env.JRL_SPAWN_HANDSHAKE_TIMEOUT_MS || 2000),
 };
 const SPAWN_DEPTH = Number(process.env.JRL_SPAWN_DEPTH || 0);
 const SPAWN_READ_PATHS = String(process.env.JRL_SPAWN_READ_PATHS || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -85,22 +90,25 @@ async function main() {
       readPaths: SPAWN_READ_PATHS,
       writePaths: SPAWN_WRITE_PATHS,
       permissionModel: process.env.JRL_PERMISSION_MODEL !== '0',
+      // 传了 preload 才有握手可言。不传的话 broker 会把每个孙进程当成
+      // 「跑着但没边界」，而这里连发现它的手段都没有。
+      preloadUrl: PRELOAD_URL,
       // 审计与 net 事件走同一个 observer，保证两者落在同一份 events.jsonl 里。
       emit: (target, property, type, status, details) => observer.emit(target, property, type, status, details),
       log: (line) => console.error(line),
     });
     debug('child broker installed, mode=' + broker.mode);
-    // 提交 2 只接线，preload 与 nonce 握手在提交 3 落地。此刻放行 supervise 等于
-    // 起一个既不在 net observer 下、也不在 broker 下的孙进程 —— 必须说出来，不能装作没有。
+    // preload 与握手已接线，但「能不能起来」这一层仍由外层 permission model 决定：
+    // process.permission 在没开 --permission 时是 undefined，所以先判存在再问。
+    // 不开 --allow-child-process 时 broker 会放行、Node 会以 ERR_ACCESS_DENIED 挡住，
+    // 那个错误来自宿主配置而不是样本行为 —— 必须说出来，否则会被当成沙箱故障排查。
     if (broker.mode === 'supervise') {
-      debug('WARNING: supervise is on but the preload is not wired yet; grandchildren run outside every hook (lands in commit 3)');
-      // 还没接线之前，真正能不能起来由外层 permission model 决定，broker 说了不算。
-      // process.permission 在没开 --permission 时是 undefined，所以先判存在再问；
-      // 不开 --allow-child-process 时这里的 spawn 仍会撞 ERR_ACCESS_DENIED。
-      // 与其让样本拿一个「说好的 supervise、实际被上一代拦掉」的错，不如把这件事说出来。
       const canSpawn = !!(process.permission && process.permission.has && process.permission.has('child'));
       if (!canSpawn) {
-        debug('WARNING: this process has no child-process permission, so supervise cannot start anything yet; set runtime.allowChildProcess=true (the gate moves into the broker in commit 3)');
+        debug('WARNING: this process has no child-process permission, so supervise cannot start anything; set runtime.allowChildProcess=true');
+      }
+      if (!broker.handshakeEnabled) {
+        debug('WARNING: no preload is wired, so no handshake happens; grandchildren would run outside every hook');
       }
     }
 

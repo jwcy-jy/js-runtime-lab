@@ -1,21 +1,31 @@
-// Unit tests for packages/child-broker (v2.0.0, commit 1).
+// Unit tests for packages/child-broker (v2.0.0).
 // 这些用例不启动任何真实进程：cp 是注入的假对象，断言的是
 // 「broker 会怎样调用 spawn」以及「拒绝时抛出什么」，所以可以在任何平台上跑。
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import {
   DENY_CODE,
   DENY_REASONS,
   DEFAULT_BROKER_CONFIG,
+  ENV_ALLOW,
+  ENV_NEVER,
+  HANDSHAKE_PREFIX,
   normalizeBrokerConfig,
   createDenial,
+  createNonce,
+  isHandshakeLine,
   isNodeExecutable,
   isFlagLike,
   sanitizeArgs,
+  buildSandboxEnv,
   buildSupervisedArgv,
   activeProcessLimit,
+  waitForHandshake,
+  defaultPreloadUrl,
+  preloadPathFromUrl,
   installChildBroker,
 } from '../../packages/child-broker/src/index.mjs';
 
@@ -68,6 +78,18 @@ test('config: defaults are the strict side, and unknown modes fall back to deny'
   assert.equal(normalizeBrokerConfig({ mode: null }).mode, 'deny');
 });
 
+test('config: the handshake timeout has a slow-CI default and cannot be zeroed away', function () {
+  assert.equal(normalizeBrokerConfig().handshakeTimeoutMs, DEFAULT_BROKER_CONFIG.handshakeTimeoutMs);
+  assert.equal(DEFAULT_BROKER_CONFIG.handshakeTimeoutMs, 2000, 'design said 500; cold Windows CI needs more');
+  assert.equal(normalizeBrokerConfig({ handshakeTimeoutMs: '750' }).handshakeTimeoutMs, 750);
+  assert.equal(normalizeBrokerConfig({ handshakeTimeoutMs: 12.9 }).handshakeTimeoutMs, 12);
+  // 0 / 负数 / 垃圾一律回落到默认值：一个 0ms 的超时会把每个子进程都杀掉，
+  // 而且现场看起来像「preload 有问题」，排查方向会被彻底带偏。
+  assert.equal(normalizeBrokerConfig({ handshakeTimeoutMs: 0 }).handshakeTimeoutMs, 2000);
+  assert.equal(normalizeBrokerConfig({ handshakeTimeoutMs: -5 }).handshakeTimeoutMs, 2000);
+  assert.equal(normalizeBrokerConfig({ handshakeTimeoutMs: 'soon' }).handshakeTimeoutMs, 2000);
+});
+
 test('config: numeric fields are floored, and negatives fall back instead of widening', function () {
   const c = normalizeBrokerConfig({ maxDepth: '3', maxSpawns: 2.9 });
   assert.equal(c.maxDepth, 3);
@@ -79,9 +101,10 @@ test('config: numeric fields are floored, and negatives fall back instead of wid
 });
 
 test('denial: carries a stable code, a closed-vocabulary reason, and the target', function () {
-  assert.equal(DENY_REASONS.length, 9);
+  assert.equal(DENY_REASONS.length, 10);
   for (const r of ['mode_deny', 'depth_exceeded', 'budget_exhausted', 'non_node_not_allowed',
-    'shell_not_allowed', 'detached_not_allowed', 'flag_injection', 'sync_not_supported', 'no_target']) {
+    'shell_not_allowed', 'detached_not_allowed', 'flag_injection', 'sync_not_supported', 'no_target',
+    'handshake_timeout']) {
     assert.ok(DENY_REASONS.indexOf(r) >= 0, 'missing reason in vocabulary: ' + r);
   }
   const err = createDenial('flag_injection', { target: 'node', flags: ['--allow-fs-read=*'] });
@@ -213,7 +236,11 @@ test('supervise: spawn is retargeted at the broker-chosen node with the built ar
   assert.equal(argv.includes('node'), false, 'the sample-supplied executable must not survive into argv');
   const opts = call.args[2];
   assert.equal(opts.cwd, undefined, 'cwd is always ignored');
-  assert.equal(opts.env.A, '1', 'unrelated options survive');
+  // 样本给的 env 整份丢弃。实测 NODE_OPTIONS 一条就能 --import 抢在 preload 之前执行，
+  // 也能 --allow-fs-read=* 读遍 C:/Windows —— 挑拣合并漏一个就全废。
+  assert.equal(opts.env.A, undefined, 'the sample-supplied env must not survive');
+  assert.equal(typeof opts.env, 'object');
+  assert.equal(opts.env.JRL_SPAWN_MODE, 'supervise', 'strategy is injected, not inherited');
 
   assert.equal(child.pid, null, 'the sample must not learn a real pid');
   assert.equal(broker.stats.spawned, 1);
@@ -299,6 +326,30 @@ test('supervise: execFile keeps its callback and swaps the executable', function
   broker.uninstall();
 });
 
+test('supervise: execFile without a callback stays callable', function () {
+  // execFile(cmd, args) 不带回调是合法的原生签名。包装层若无条件把最后一个参数
+  // 当回调转发，node 会抛 ERR_INVALID_ARG_TYPE —— 那是包装把能跑的调用弄坏了。
+  const cp = makeCp();
+  const broker = installChildBroker({ config: { mode: 'supervise' }, cp: cp, nodeBin: NODE_BIN, emit: function () {} });
+  cp.execFile('node', ['x.mjs']);
+  const call = cp.calls[0];
+  assert.equal(call.name, 'execFile');
+  assert.equal(call.args.length, 4, 'arity stays 4: cmd, args, options, callback');
+  assert.equal(call.args[3], undefined, 'no callback is invented');
+  assert.equal(call.args[2].shell, undefined);
+  broker.uninstall();
+});
+
+test('supervise: execFile with an options object and no callback drops neither', function () {
+  const cp = makeCp();
+  const broker = installChildBroker({ config: { mode: 'supervise' }, cp: cp, nodeBin: NODE_BIN, emit: function () {} });
+  cp.execFile('node', ['x.mjs'], { windowsHide: true });
+  const call = cp.calls[0];
+  assert.equal(call.args[3], undefined);
+  assert.equal(call.args[2].windowsHide, true, 'caller options survive the rewrite');
+  broker.uninstall();
+});
+
 test('supervise: fork keeps ipc stdio and passes the flags through execArgv', function () {
   const cp = makeCp();
   const broker = installChildBroker({ config: { mode: 'supervise', maxDepth: 2 }, cp: cp, nodeBin: NODE_BIN, readPaths: ['C:/s'], emit: function () {} });
@@ -360,4 +411,187 @@ test('esm: patching the real module also updates the named-import namespace', as
   }
   const after = (await import('node:child_process')).spawn;
   assert.equal(after, before, 'uninstall must restore the namespace as well as the object');
+});
+
+test('env: the allowlist keeps OS facts and drops every interpreter switch', function () {
+  const src = {
+    SystemRoot: 'C:/Windows',
+    TEMP: 'C:/Temp',
+    PATH: 'C:/Windows/System32',
+    NODE_OPTIONS: '--allow-fs-read=*',
+    NODE_PATH: 'C:/evil',
+    AWS_SECRET_ACCESS_KEY: 'nope',
+  };
+  const out = buildSandboxEnv({ JRL_SPAWN_MODE: 'supervise' }, src);
+  assert.equal(out.SystemRoot, 'C:/Windows');
+  assert.equal(out.TEMP, 'C:/Temp');
+  assert.equal(out.PATH, 'C:/Windows/System32');
+  assert.equal(out.NODE_OPTIONS, undefined, 'NODE_OPTIONS widens fs and preempts the preload');
+  assert.equal(out.NODE_PATH, undefined);
+  assert.equal(out.AWS_SECRET_ACCESS_KEY, undefined, 'the allowlist is closed, not a denylist');
+  assert.equal(out.JRL_SPAWN_MODE, 'supervise');
+  for (const k of ENV_NEVER) assert.equal(out[k], undefined, k + ' must never cross the boundary');
+});
+
+test('env: a sample cannot smuggle NODE_OPTIONS in through the extra map either', function () {
+  const out = buildSandboxEnv({ NODE_OPTIONS: '--import=C:/evil.mjs', SAFE: '1' });
+  assert.equal(out.NODE_OPTIONS, undefined);
+  assert.equal(out.SAFE, '1');
+  assert.equal(buildSandboxEnv({ A: null, B: undefined }).A, undefined);
+  assert.ok(ENV_ALLOW.indexOf('NODE_OPTIONS') < 0);
+});
+
+test('env: the sample options.env is dropped entirely and replaced by the strategy', function () {
+  const cp = makeCp();
+  const broker = installChildBroker({ config: { mode: 'supervise' }, cp: cp, nodeBin: NODE_BIN, emit: function () {} });
+  cp.spawn('node', ['x.mjs'], { env: { NODE_OPTIONS: '--allow-fs-read=*', KEEP: '1' } });
+  const env = cp.calls[0].args[2].env;
+  assert.equal(env.NODE_OPTIONS, undefined);
+  assert.equal(env.KEEP, undefined, 'the whole map is replaced, not filtered');
+  assert.equal(env.JRL_SPAWN_MODE, 'supervise');
+  assert.equal(env.JRL_SPAWN_DEPTH, '1');
+  broker.uninstall();
+});
+
+test('handshake: only the exact nonce line counts as a pass', function () {
+  const nonce = createNonce();
+  assert.equal(nonce.length, 32);
+  assert.notEqual(createNonce(), nonce);
+  assert.equal(isHandshakeLine(HANDSHAKE_PREFIX + nonce, nonce), true);
+  assert.equal(isHandshakeLine(HANDSHAKE_PREFIX + nonce + '\n', nonce), true);
+  assert.equal(isHandshakeLine(HANDSHAKE_PREFIX + 'FAILED boom', nonce), false);
+  assert.equal(isHandshakeLine(HANDSHAKE_PREFIX + nonce, 'other'), false);
+  assert.equal(isHandshakeLine('hello', nonce), false);
+  assert.equal(isHandshakeLine('', nonce), false);
+  assert.equal(isHandshakeLine(null, nonce), false);
+});
+
+test('handshake: waitForHandshake resolves ok on the right line and releases the pipe', async function () {
+  const nonce = 'abc123';
+  const child = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.stderr.resume = function () { child.stderr.resumed = true; };
+  child.killed = false;
+  child.kill = function () { child.killed = true; };
+  const p = waitForHandshake(child, nonce, 1000);
+  child.stderr.emit('data', '[jrl-handshake] abc123\nsome later stderr output\n');
+  const r = await p;
+  assert.equal(r.ok, true);
+  assert.equal(child.killed, false, 'a successful handshake must not kill the child');
+  assert.equal(child.stderr.resumed, true, 'the pipe is released so the child cannot block on write');
+});
+
+test('handshake: a wrong nonce, a silent preload, and a missing pipe all end the child', async function () {
+  function makeChild() {
+    const c = new EventEmitter();
+    c.stderr = new EventEmitter();
+    c.stderr.resume = function () {};
+    c.killed = false;
+    c.kill = function () { c.killed = true; };
+    return c;
+  }
+  const c1 = makeChild();
+  const p1 = waitForHandshake(c1, 'want', 1000);
+  c1.stderr.emit('data', '[jrl-handshake] other\n');
+  assert.equal((await p1).reason, 'nonce_mismatch');
+  assert.equal(c1.killed, true);
+
+  // 静默的 preload：装 hook 的代码被 try/catch 吞掉，子进程照常跑但零边界。
+  // 这是三种失败模式里唯一危险的那种，握手就是为它存在的。
+  const c2 = makeChild();
+  assert.equal((await waitForHandshake(c2, 'want', 20)).reason, 'timeout');
+  assert.equal(c2.killed, true, 'a silent preload must be killed, not trusted');
+
+  const c3 = new EventEmitter();
+  c3.kill = function () {};
+  assert.equal((await waitForHandshake(c3, 'want', 20)).reason, 'no_stderr_pipe');
+
+  const c4 = makeChild();
+  const p4 = waitForHandshake(c4, 'want', 1000);
+  c4.emit('exit', 0);
+  assert.equal((await p4).reason, 'exited_before_handshake');
+
+  const c5 = makeChild();
+  assert.equal((await waitForHandshake(c5, '', 20)).reason, 'no_nonce');
+});
+
+test('handshake: an oversized unparseable line fails fast instead of buffering forever', async function () {
+  const c = new EventEmitter();
+  c.stderr = new EventEmitter();
+  c.stderr.resume = function () {};
+  c.killed = false;
+  c.kill = function () { c.killed = true; };
+  const p = waitForHandshake(c, 'want', 5000);
+  c.stderr.emit('data', 'x'.repeat(600));
+  assert.equal((await p).reason, 'nonce_mismatch');
+  assert.equal(c.killed, true);
+});
+
+test('handshake: a failing handshake is audited and counted, and never changes the return value', async function () {
+  const cp = makeCp();
+  const audit = makeAudit();
+  const broker = installChildBroker({
+    config: { mode: 'supervise', handshakeTimeoutMs: 20 },
+    cp: cp,
+    nodeBin: NODE_BIN,
+    preloadUrl: 'file:///C:/fake/preload.mjs',
+    emit: audit.emit,
+  });
+  assert.equal(broker.handshakeEnabled, true);
+  // makeCp 的返回值没有 stderr，握手会以 no_stderr_pipe 结束 —— 正是「子进程已起、边界没装」那种情形。
+  const child = cp.spawn('node', ['x.mjs']);
+  assert.ok(child, 'spawn still returns the child handle; the kill happens asynchronously');
+  await new Promise(function (r) { setTimeout(r, 60); });
+  assert.equal(broker.stats.handshakeFailures, 1);
+  assert.equal(broker.stats.handshakes, 0);
+  const ev = audit.events.filter(function (e) { return e.op === 'handshake'; })[0];
+  assert.ok(ev, 'a failed handshake must leave an audit trail');
+  assert.equal(ev.action, 'blocked');
+  assert.equal(ev.details.reason, 'handshake_timeout');
+  broker.uninstall();
+});
+
+test('handshake: with a preload the child stdio is forced to expose stderr', function () {
+  const cp = makeCp();
+  const broker = installChildBroker({
+    config: { mode: 'supervise' },
+    cp: cp,
+    nodeBin: NODE_BIN,
+    preloadUrl: defaultPreloadUrl(),
+    emit: function () {},
+  });
+  cp.spawn('node', ['x.mjs'], { stdio: ['pipe', 'inherit', 'inherit'] });
+  const opts = cp.calls[0].args[2];
+  assert.deepEqual(opts.stdio, ['ignore', 'inherit', 'pipe'], 'stdin is never handed over, stderr is broker-owned');
+  assert.ok(preloadPathFromUrl(defaultPreloadUrl()).endsWith('preload.mjs'));
+  broker.uninstall();
+});
+
+test('handshake: without a preload nothing is claimed and nothing is killed', async function () {
+  const cp = makeCp();
+  const broker = installChildBroker({ config: { mode: 'supervise' }, cp: cp, nodeBin: NODE_BIN, emit: function () {} });
+  assert.equal(broker.handshakeEnabled, false);
+  assert.equal(broker.preloadUrl, '');
+  const child = cp.spawn('node', ['x.mjs']);
+  await new Promise(function (r) { setTimeout(r, 20); });
+  assert.equal(broker.stats.handshakeFailures, 0);
+  assert.equal(child.killed, undefined, 'no preload means no handshake, so no kill');
+  broker.uninstall();
+});
+
+test('handshake: fork also carries the preload, while ipc keeps its stdio slot', function () {
+  const cp = makeCp();
+  const broker = installChildBroker({
+    config: { mode: 'supervise', maxDepth: 2 },
+    cp: cp,
+    nodeBin: NODE_BIN,
+    preloadUrl: 'file:///C:/fake/preload.mjs',
+    emit: function () {},
+  });
+  cp.fork('C:/s/child.mjs');
+  const opts = cp.calls[0].args[2];
+  assert.deepEqual(opts.stdio, ['ignore', 'ignore', 'ignore', 'ipc'], 'ipc wins over the handshake pipe');
+  assert.equal(opts.execArgv[0], '--permission');
+  assert.ok(opts.execArgv.indexOf('--import') >= 0, 'fork still carries the preload');
+  broker.uninstall();
 });

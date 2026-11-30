@@ -228,6 +228,7 @@ export function applyEnvOverrides(cfg) {
   cfg.spawn.maxDepth = envInt('JS_RUNTIME_SPAWN_MAX_DEPTH', cfg.spawn.maxDepth);
   cfg.spawn.maxSpawns = envInt('JS_RUNTIME_SPAWN_MAX_SPAWNS', cfg.spawn.maxSpawns);
   cfg.spawn.allowNode = envBool('JS_RUNTIME_SPAWN_ALLOW_NODE', cfg.spawn.allowNode);
+  cfg.spawn.handshakeTimeoutMs = envInt('JS_RUNTIME_SPAWN_HANDSHAKE_TIMEOUT_MS', cfg.spawn.handshakeTimeoutMs);
   return cfg;
 }
 

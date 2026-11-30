@@ -9,14 +9,18 @@
 //
 // 四条不变式（见 docs/DESIGN-v2.0.0.md）：
 //   I1 样本可以请求子进程，但不能决定启动参数
-//   I2 每个受监督子进程必须完成 nonce 握手（握手与 preload 在第三个提交接入）
-//   I3 env 由白名单生成，NODE_OPTIONS 永不出现（同上）
+//   I2 每个受监督子进程都要过 nonce 握手：preload 装完 hook 写一行到 stderr，
+//      broker 比对不上就 kill —— 静默失败的 preload 与成功的 preload 看起来一模一样。
+//   I3 env 由白名单生成，NODE_OPTIONS 永不出现。实测 NODE_OPTIONS=--allow-fs-read=*
+//      确实能把 fs 加宽到 C:/Windows，也能 --import 抢在 preload 之前跑样本的代码。
 //   I4 预算在 broker 记账，耗尽即拒，不依赖 OS 报错
 //
 // 这个文件只做「判定 + 构造」。真正的接线在 apps/runtime-host/src/child.mjs。
 
 import nodeChildProcess from 'node:child_process';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { syncBuiltinESMExports } from 'node:module';
 
 export const DENY_CODE = 'JRL_SPAWN_DENIED';
@@ -33,6 +37,7 @@ export const DENY_REASONS = [
   'flag_injection',
   'sync_not_supported',
   'no_target',
+  'handshake_timeout',
 ];
 
 const NODE_NAMES = new Set(['node', 'node.exe', 'nodejs', 'nodejs.exe']);
@@ -42,6 +47,9 @@ export const DEFAULT_BROKER_CONFIG = {
   maxDepth: 1,
   maxSpawns: 4,
   allowNode: true,
+  // 设计文档原写 500ms；实测本机 preload 增量约 40ms，但 CI 的 windows-latest
+  // 冷启动明显更慢，500ms 会出现「正常任务被 kill」的假阴性。给到 2s。
+  handshakeTimeoutMs: 2000,
 };
 
 function toCount(value, fallback) {
@@ -60,6 +68,7 @@ export function normalizeBrokerConfig(raw) {
     maxDepth: toCount(r.maxDepth, DEFAULT_BROKER_CONFIG.maxDepth),
     maxSpawns: toCount(r.maxSpawns, DEFAULT_BROKER_CONFIG.maxSpawns),
     allowNode: r.allowNode === undefined ? true : r.allowNode !== false,
+    handshakeTimeoutMs: toCount(r.handshakeTimeoutMs, DEFAULT_BROKER_CONFIG.handshakeTimeoutMs) || DEFAULT_BROKER_CONFIG.handshakeTimeoutMs,
   };
 }
 
@@ -135,6 +144,118 @@ export function buildSupervisedArgv(opts) {
   return argv;
 }
 
+// ---------------------------------------------------------------- env 白名单
+
+// 允许穿透到孙进程的变量：只留「操作系统事实」，一个「解释器行为开关」都不留。
+// USERPROFILE / APPDATA / LOCALAPPDATA 与 runtime-host 的 buildChildEnv 对齐 ——
+// 少了它们，node 在 Windows 上连用户级缓存都找不到，样本会以看不懂的方式失败。
+export const ENV_ALLOW = [
+  'SystemRoot', 'SystemDrive', 'windir', 'TEMP', 'TMP', 'PATH', 'COMSPEC', 'ComSpec', 'PATHEXT',
+  'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS',
+  'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+];
+
+// 显式列出「永不穿透」的一族。白名单已经保证它们进不来；这份清单存在的意义是
+// 当有人想把 opts.env 挑拣合并进来时，有据可依地说明为什么整份丢弃比挑拣安全。
+// 两条实测：NODE_OPTIONS=--allow-fs-read=* 能读到 C:/Windows/win.ini；
+// NODE_OPTIONS=--import=<evil> 会抢在 preload 之前执行。挑拣漏一个就全废。
+export const ENV_NEVER = [
+  'NODE_OPTIONS', 'NODE_PATH', 'NODE_EXTRA_CA_CERTS', 'NODE_V8_COVERAGE', 'NODE_DEBUG',
+  'NODE_REPL_EXTERNAL_MODULE', 'NODE_CHANNEL_FD', 'NODE_PRESERVE_SYMLINKS',
+];
+
+// 从父进程 env 里挑白名单 + 注入策略，不合并样本来源 env。
+export function buildSandboxEnv(extra, source) {
+  const src = source && typeof source === 'object' ? source : process.env;
+  const out = {};
+  for (const k of ENV_ALLOW) {
+    if (src[k] !== undefined) out[k] = String(src[k]);
+  }
+  for (const k of ENV_NEVER) delete out[k];
+  const e = extra && typeof extra === 'object' ? extra : {};
+  for (const k of Object.keys(e)) {
+    if (ENV_NEVER.indexOf(k) >= 0) continue;
+    const v = e[k];
+    if (v === undefined || v === null) continue;
+    out[k] = String(v);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- nonce 握手
+
+export const HANDSHAKE_PREFIX = '[jrl-handshake] ';
+
+export function createNonce() {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+// preload 装完 hook 写的一行是 `[jrl-handshake] <nonce>`。只认完全一致 ——
+// preload 自己失败时写的是 `[jrl-handshake] FAILED ...`，同样对不上，同样被杀。
+export function isHandshakeLine(line, nonce) {
+  if (typeof line !== 'string' || !nonce) return false;
+  const s = line.trim();
+  if (s.indexOf(HANDSHAKE_PREFIX) !== 0) return false;
+  return s.slice(HANDSHAKE_PREFIX.length).trim() === String(nonce);
+}
+
+// 只读首行、上限 512 字节、读到即摘监听：不持续读管道，broker 不会变成内存放大器。
+// 超时或 nonce 不符一律 kill —— 一个「跑着但没有边界」的子进程比一个失败的任务更贵。
+export function waitForHandshake(child, nonce, timeoutMs) {
+  return new Promise(function (resolve) {
+    let settled = false;
+    let buffer = '';
+    let timer = null;
+    function finish(ok, reason) {
+      if (settled) return;
+      settled = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      try {
+        if (child && child.stderr && child.stderr.removeListener) child.stderr.removeListener('data', onData);
+        // 摘了监听还要把流放掉，否则管道缓冲区填满后孙进程会卡在 write 上 ——
+        // 一个「握手成功但随后静默挂住」的子进程比握手失败更难查。
+        if (child && child.stderr && typeof child.stderr.resume === 'function') child.stderr.resume();
+      } catch (_) {}
+      if (!ok) {
+        try { if (child && typeof child.kill === 'function') child.kill('SIGKILL'); } catch (_) {}
+      }
+      resolve({ ok: ok, reason: reason || null });
+    }
+    function onData(chunk) {
+      if (settled) return;
+      buffer += String(chunk);
+      const nl = buffer.indexOf('\n');
+      if (nl >= 0) {
+        const first = buffer.slice(0, nl);
+        const ok = isHandshakeLine(first, nonce);
+        finish(ok, ok ? null : 'nonce_mismatch');
+        return;
+      }
+      if (buffer.length > 512) finish(false, 'nonce_mismatch');
+    }
+    if (!nonce) { resolve({ ok: false, reason: 'no_nonce' }); return; }
+    if (!child || !child.stderr || typeof child.stderr.on !== 'function') {
+      resolve({ ok: false, reason: 'no_stderr_pipe' });
+      return;
+    }
+    // 定时器不 unref：unref 之后，若子进程句柄已先被回收，这个 Promise 会永远悬着，
+    // 调用方 await 到的是「事件循环空了」而不是超时，排查方向会被彻底带偏。
+    // 真子进程句柄本身会让事件循环活着，finish 一出就 clearTimeout，不会白等。
+    timer = setTimeout(function () { finish(false, 'timeout'); }, timeoutMs);
+    child.stderr.on('data', onData);
+    child.on('exit', function () { if (!settled) finish(false, 'exited_before_handshake'); });
+    child.on('error', function () { if (!settled) finish(false, 'exited_before_handshake'); });
+  });
+}
+
+// preload 的默认位置：与本文件同目录。父进程可以不传，传了以传的为准。
+export function defaultPreloadUrl() {
+  try { return new URL('./preload.mjs', import.meta.url).href; } catch (_) { return ''; }
+}
+
+export function preloadPathFromUrl(url) {
+  try { return fileURLToPath(String(url)); } catch (_) { return ''; }
+}
 // ActiveProcessLimit 是 Job 内进程总数上限，宿主自己占一个（实测 limit=1 时宿主就满了）。
 export function activeProcessLimit(maxSpawns, maxDepth) {
   const s = toCount(maxSpawns, DEFAULT_BROKER_CONFIG.maxSpawns);
@@ -151,7 +272,15 @@ export function installChildBroker(opts) {
   const log = typeof o.log === 'function' ? o.log : function () {};
   const depth = toCount(o.depth, 0);
 
-  const state = { spawned: 0, denied: 0, byReason: {}, depth };
+  // preload 是否接线：只有传了 URL 才有东西可握手。不传时仍然允许运行，
+  // 但要 log 一句 —— 「没有 preload 就没有握手」这件事不能悄悄地发生。
+  const preloadUrl = o.preloadUrl === undefined ? '' : String(o.preloadUrl || '');
+  const handshakeEnabled = !!preloadUrl && o.handshake !== false;
+  if (cfg.mode === 'supervise' && !preloadUrl) {
+    log('[child-broker] WARNING: supervise without a preload; grandchildren run outside every hook');
+  }
+
+  const state = { spawned: 0, denied: 0, byReason: {}, depth, handshakes: 0, handshakeFailures: 0 };
   const restores = [];
   // cp 可注入：单测用假对象断言「真正传给 spawn 的 argv」，不依赖本机真的起进程。
   const cp = o.cp || nodeChildProcess;
@@ -180,7 +309,7 @@ export function installChildBroker(opts) {
     return { ok: true, reason: null, target };
   }
 
-  function audit(decision, api, property) {
+  function audit(decision, api, property, op) {
     const d = {
       action: decision.ok ? 'spawned' : 'denied',
       api,
@@ -196,7 +325,8 @@ export function installChildBroker(opts) {
       state.byReason[decision.reason] = (state.byReason[decision.reason] || 0) + 1;
     }
     // 审计是旁路：写不进去最多丢一条记录，绝不改变这次调用的命运。
-    try { emit('child_process', property, 'spawn', decision.ok ? 'observed' : 'blocked', d); } catch (_) {}
+    // op 也可被覆盖：握手失败不是 spawn，把它记成 spawn 会让「按 op 分桶」的下游统计说谎。
+    try { emit('child_process', property, op || 'spawn', decision.ok ? 'observed' : 'blocked', d); } catch (_) {}
     return d;
   }
 
@@ -212,7 +342,32 @@ export function installChildBroker(opts) {
     restores.push(function () { try { cp[name] = orig; } catch (_) {} });
   }
 
-  function supervisedOpts(options, hasIpc) {
+  // 策略变量必须显式再注入一次：env 白名单只认「操作系统事实」，JRL_* 全在名单外。
+  // 不重新注入的话，孙进程会拿到默认的 mode=deny —— 看起来更严，实际是「策略悄悄变了」，
+  // 比放行更难查（父进程以为在 supervise，子进程按 deny 跑，行为对不上配置）。
+  function strategicEnv(nonce) {
+    const extra = {
+      JRL_SPAWN_NONCE: nonce,
+      JRL_SPAWN_DEPTH: String(depth + 1),
+      JRL_SPAWN_MODE: cfg.mode,
+      JRL_SPAWN_MAX_DEPTH: String(cfg.maxDepth),
+      JRL_SPAWN_MAX_SPAWNS: String(cfg.maxSpawns),
+      JRL_SPAWN_ALLOW_NODE: cfg.allowNode ? '1' : '0',
+      JRL_SPAWN_HANDSHAKE_TIMEOUT_MS: String(cfg.handshakeTimeoutMs),
+      JRL_PERMISSION_MODEL: o.permissionModel === false ? '0' : '1',
+    };
+    const readPaths = (o.readPaths || []).map(String).filter(Boolean);
+    const writePaths = (o.writePaths || []).map(String).filter(Boolean);
+    if (readPaths.length) extra.JRL_SPAWN_READ_PATHS = readPaths.join(',');
+    if (writePaths.length) extra.JRL_SPAWN_WRITE_PATHS = writePaths.join(',');
+    // 网络策略原样透传（同样在 JRL_ 前缀下，但不经过 ENV_ALLOW）。
+    for (const k of Object.keys(process.env)) {
+      if (k.indexOf('JRL_NET_') === 0) extra[k] = process.env[k];
+    }
+    return buildSandboxEnv(extra);
+  }
+
+  function supervisedOpts(options, hasIpc, nonce) {
     const src = options && typeof options === 'object' ? options : {};
     const out = {};
     for (const k of Object.keys(src)) out[k] = src[k];
@@ -222,8 +377,35 @@ export function installChildBroker(opts) {
     delete out.detached;
     delete out.execPath;
     delete out.execArgv;
-    if (hasIpc) out.stdio = src.stdio || ['ignore', 'ignore', 'ignore', 'ipc'];
+    // 样本给的 env 整份丢弃，不是挑拣合并：实测 NODE_OPTIONS 一条就能 --import 抢在
+    // preload 之前跑代码，也能 --allow-fs-read=* 读遍 C:/Windows。挑拣漏一个就全废。
+    delete out.env;
+    out.env = strategicEnv(nonce);
+    if (hasIpc) {
+      out.stdio = src.stdio || ['ignore', 'ignore', 'ignore', 'ipc'];
+    } else if (handshakeEnabled) {
+      // 握手要读 stderr：前两项沿用样本意愿（pipe 降级 ignore），第三项由 broker 接管。
+      const want = Array.isArray(src.stdio) ? src.stdio : [];
+      out.stdio = [
+        want[0] === 'pipe' ? 'ignore' : (want[0] || 'ignore'),
+        want[1] || 'ignore',
+        'pipe',
+      ];
+    }
     return out;
+  }
+
+  // 握手失败 = 子进程已经在跑但没有任何边界。先杀，再抛，最后记账。
+  function beginHandshake(child, nonce) {
+    if (!handshakeEnabled) return null;
+    const p = waitForHandshake(child, nonce, cfg.handshakeTimeoutMs);
+    p.then(function (r) {
+      if (r && r.ok) { state.handshakes++; return; }
+      state.handshakeFailures++;
+      const why = (r && r.reason) || 'timeout';
+      audit({ ok: false, reason: 'handshake_timeout', target: nodeBin }, 'handshake', 'handshake ' + why, 'handshake');
+    });
+    return p;
   }
 
   wrap('spawn', function (orig, args) {
@@ -244,9 +426,11 @@ export function installChildBroker(opts) {
       allowChildProcess: state.depth + 1 < cfg.maxDepth,
     });
     state.spawned++;
-    const child = orig.call(cp, nodeBin, argv, supervisedOpts(options, false));
+    const nonce = handshakeEnabled ? createNonce() : '';
+    const child = orig.call(cp, nodeBin, argv, supervisedOpts(options, false, nonce));
     // 不给真实 pid：样本拿不到 pid，就不必去 taskkill / wmic 指名道姓。
     try { Object.defineProperty(child, 'pid', { value: null, configurable: true }); } catch (_) {}
+    beginHandshake(child, nonce);
     return child;
   });
 
@@ -268,7 +452,14 @@ export function installChildBroker(opts) {
       allowChildProcess: state.depth + 1 < cfg.maxDepth,
     });
     state.spawned++;
-    return orig.call(cp, nodeBin, argv, supervisedOpts(options, false), args[args.length - 1]);
+    const nonce = handshakeEnabled ? createNonce() : '';
+    // 回调只在调用者真的传了函数时转发：execFile(cmd, args) 不带回调是合法的，
+    // 无条件把 args[last] 塞进第 4 位会把 options 或参数数组当成回调，
+    // node 直接抛 ERR_INVALID_ARG_TYPE —— 一个原本能跑的调用被我们的包装弄坏。
+    const cb = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : undefined;
+    const child = orig.call(cp, nodeBin, argv, supervisedOpts(options, false, nonce), cb);
+    beginHandshake(child, nonce);
+    return child;
   });
 
   wrap('fork', function (orig, args) {
@@ -290,10 +481,15 @@ export function installChildBroker(opts) {
     // 最后一项是模块路径本身，不参与 execArgv。
     execArgv.pop();
     state.spawned++;
-    const options2 = supervisedOpts(options, true);
+    const nonce = handshakeEnabled ? createNonce() : '';
+    const options2 = supervisedOpts(options, true, nonce);
     options2.execPath = nodeBin;
     options2.execArgv = execArgv;
-    return orig.call(cp, modulePath, childArgs, options2);
+    const child = orig.call(cp, modulePath, childArgs, options2);
+    // fork 自带 ipc 通道，握手仍然走 stderr：ipc 上第一帧是样本说了算的，
+    // stderr 的第一行是我们说了算的。
+    beginHandshake(child, nonce);
+    return child;
   });
 
   wrap('exec', function (orig, args) {
@@ -343,6 +539,8 @@ export function installChildBroker(opts) {
     mode: cfg.mode,
     config: cfg,
     stats: state,
+    preloadUrl: preloadUrl,
+    handshakeEnabled: handshakeEnabled,
     uninstall: function () {
       while (restores.length) {
         const fn = restores.pop();

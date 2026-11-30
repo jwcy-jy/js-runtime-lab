@@ -112,6 +112,7 @@ export function buildSpawnEnv(spawnCfg) {
     JRL_SPAWN_MAX_DEPTH: String(s.maxDepth == null ? 1 : s.maxDepth),
     JRL_SPAWN_MAX_SPAWNS: String(s.maxSpawns == null ? 4 : s.maxSpawns),
     JRL_SPAWN_ALLOW_NODE: s.allowNode === false ? '0' : '1',
+    JRL_SPAWN_HANDSHAKE_TIMEOUT_MS: String(s.handshakeTimeoutMs == null ? 2000 : s.handshakeTimeoutMs),
     JRL_SPAWN_DEPTH: '0',
   };
 }

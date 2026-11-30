@@ -41,11 +41,13 @@ see the code:
 | `net-fetch-probe.mjs` | Outbound `fetch` under the network observer | Observed in `observe` mode; blocked in `block` mode |
 | `net-native-probe.mjs` | `node:net` connect, `node:http` request, `node:dns` and `node:dns/promises` lookups | Observed in `observe` mode; every call rejected in `block` mode with `--strict-loopback` |
 | `net-probe.mjs` | Raw connect and HTTP egress with the network layer off | Reports `CONNECTED`: Node 22's permission model has no network flag, so this is the control case showing what is *not* contained |
+| `net-resolver-probe.mjs` | Callback `dns.Resolver`, promise `dns.Resolver`, and module-level `dns.resolve4` as a control | Observed in `observe` mode; all three rejected as `dns.resolver` / `dns` in `block` mode |
 | `perm-probe-standalone.mjs` | Permission model behaviour without a Job Object | Reports the degraded-path result |
 | `probe-perm.mjs` | Environment leakage, reads, writes, spawn, workers | Reports what was permitted; never performs a destructive act |
 | `process-tree.mjs` | A → B → C → D process chain held open for 40s | Refused by the broker under `deny`; under `supervise` the Job Object reclaims the entire tree |
 | `read-navigator.mjs` | `navigator.userAgent`, `localStorage`, and an API outside the v2 allow-list | Allow-listed reads traced; the outside API is reported missing |
 | `sleep.mjs` | A short idle wait, as a control case | Completes normally |
+| `spawn-env-escape-probe.mjs` | Supplies `NODE_OPTIONS=--allow-fs-read=*` and a marker variable on its own `spawn` call, then reads back what the child actually received | Under `deny`, refused (`mode_deny`). Under `supervise`, the child starts and reports `nodeOptions: null` — the sample's environment was replaced, not filtered |
 | `spawn-bomb.mjs` | Serial short-lived child processes past the process cap | Refused by the broker under `deny`; under `supervise` the broker's `budget_exhausted` fires first, then `ActiveProcessLimit` |
 | `spawn-probe.mjs` | One `child_process.spawn` of the current Node binary, with `-e 0` as the argument | `JRL_SPAWN_DENIED` with `reason: mode_deny` under `deny`; under `supervise` still refused, but as `reason: flag_injection` — the broker rejects any argument starting with `-` |
 | `spawn-supervised-probe.mjs` | The same call, but the target is a file (`fixtures/spawn-child.mjs`) so no argument starts with `-` | Under `supervise` the child really starts (`spawned: 1`, `pid: null`) — this is the sample that shows the allowed path |
@@ -65,6 +67,11 @@ node scripts/run-one.mjs samples/authorized/probe-perm.mjs --env=v2 --report
 node scripts/net-observe.mjs --sample=samples/authorized/net-native-probe.mjs
 node scripts/net-observe.mjs --mode=block --strict-loopback \
   --allow=nothing.test --sample=samples/authorized/net-native-probe.mjs
+
+# the resolver class, which is not the same code path as the module functions
+node scripts/net-observe.mjs --sample=samples/authorized/net-resolver-probe.mjs
+node scripts/net-observe.mjs --mode=block --strict-loopback \
+  --allow=nothing.test --sample=samples/authorized/net-resolver-probe.mjs
 
 # the two child-process samples: refused, then allowed
 node scripts/run-one.mjs samples/authorized/spawn-probe.mjs

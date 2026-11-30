@@ -10,6 +10,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Native egress coverage completed (P4).** The module surface now also hooks `node:tls`
+  (`connect`, reported as protocol `tls`), `node:http2` (`connect`, reported as `http2`), and
+  `dns.Resolver` / `dnsPromises.Resolver` prototype methods (reported as `dns.resolver`).
+  `tls` and `http2` were already refused by `net.Socket.prototype.connect` underneath them; the
+  explicit wrappers exist so the audit line names the API the sample actually called.
+  `dns.Resolver` was a real hole: `new dns.Resolver().resolve4(...)` shares no code path with
+  `dns.resolve4(...)` and went through block mode silently.
+- `samples/authorized/net-resolver-probe.mjs`: callback resolver, promise resolver, and the
+  module-level call as a control. All three targets are loopback, so the probe finishes
+  immediately in either mode instead of waiting out a DNS timeout.
 - `packages/child-broker`: child-process policy installed inside the runtime child before the
   sample is imported. Six entry points wrapped (`spawn`, `spawnSync`, `exec`, `execFile`,
   `execFileSync`, `fork`); every decision audited as `target: 'child_process'`.
@@ -21,9 +31,35 @@ All notable changes to this project are documented here. The format follows
   the allowed path. Its target is a file, so no argument starts with `-`, and under `supervise`
   the child really runs.
 - `summary.json` now carries `spawn`, `spawn_spawned`, and `spawn_denied`.
+- `packages/child-broker/src/preload.mjs`: what a supervised child installs before the sample runs
+  — the net observer and the broker, in its own process. Wired through `--import` on the argv the
+  broker builds.
+- A nonce handshake for every supervised child: the preload writes `[jrl-handshake] <nonce>` to
+  stderr, the broker compares the first line, and kills the child with `SIGKILL` on a mismatch,
+  a timeout, or an early exit. `handshake_timeout` joins the refusal vocabulary, and
+  `spawn.handshakeTimeoutMs` (default 2000) controls the deadline.
+- `samples/authorized/spawn-env-escape-probe.mjs` + `samples/authorized/fixtures/spawn-env-child.mjs`:
+  supplies `NODE_OPTIONS=--allow-fs-read=*` and a marker variable on its own `spawn` call, then
+  reads back what the child received. The regression case for the environment allow-list.
+- `tests/unit/spawn-preload.test.mjs`: end-to-end handshake coverage against real child processes
+  (correct nonce, silent preload, missing preload, block-mode egress inherited, observe-mode control).
+
+### Fixed
+
+- **A denied native egress left no target in the audit.** `auditBlocked()` returned `mode`,
+  `reason`, `durationMs`, and `protocol`, but not `target` — only the request side carried it.
+  Every `network_response` with `status: 'blocked'` therefore recorded its target as
+  `undefined`, which is the one field an investigator needs.
+- **`dns.Resolver` refusals keep the callback contract.** A denied resolver call delivers its
+  error through `process.nextTick(() => cb(err))` rather than throwing, matching the module-level
+  functions: a sample written against the callback API sees the failure where it expects it.
 
 ### Changed
 
+- **ESM named imports are no longer a caveat.** Both the broker and the native hooks call
+  `module.syncBuiltinESMExports()` after patching and after restoring, so a namespace created
+  *before* the hook landed still resolves to the wrapper. What remains uncovered is a value
+  captured into a local variable (`const { connect } = net`), which no module-system fix reaches.
 - Default child-process policy is `deny`: `spawn` throws `JRL_SPAWN_DENIED` out of the box
   instead of relying on the caller to set an environment variable.
 - `spawnSync` and `execFileSync` are refused under `supervise` too (`sync_not_supported`):
@@ -39,12 +75,32 @@ All notable changes to this project are documented here. The format follows
   executable through to `argv` made Node read its own `node.exe` as a script.
 - The refusal vocabulary gained `no_target`: a supervised call with no script would start a
   REPL, which is an interactive shell by another name.
+- `execFile` forwards its callback only when one was actually passed. `execFile(cmd, args)` is a
+  legal call with three arguments; the wrapper used to push the last argument into the callback
+  slot unconditionally, so Node rejected a call that works fine unpatched
+  (`ERR_INVALID_ARG_TYPE: The "callback" argument must be of type function`).
+- **A supervised child's environment is rebuilt, not inherited.** The sample's `opts.env` is
+  discarded whole and replaced by an allow-list of OS facts plus the injected `JRL_*` strategy.
+  Measured reason: `NODE_OPTIONS=--allow-fs-read=*` reads `C:/Windows/win.ini` under an intact
+  permission model, and `NODE_OPTIONS=--import=<anything>` runs before the preload. A denylist
+  loses on one missed variable; a closed allow-list does not.
+- `child.mjs` reports the actual condition when `supervise` cannot start anything: the missing
+  child-process permission and a missing preload are now separate warnings with separate causes.
+- The preload is installed through `--import` with a `file://` URL. A bare Windows path is
+  rejected by Node as `ERR_UNSUPPORTED_ESM_URL_SCHEME ... Received protocol 'd:'`, so
+  `defaultPreloadUrl()` resolves it once and the broker forwards the URL.
 
 ### Compatibility
 
 - No new dependencies; `dependencies` is still `{}`.
-- `supervise` starts children without a preload yet, so grandchildren are outside every hook.
-  The broker warns on stderr when the mode is enabled; preload and the nonce handshake are next.
+- `supervise` children now handshake, so a child that failed to install its hooks is killed rather
+  than trusted. What the preload does not do is *report*: a grandchild's blocked egress is real,
+  but it does not reach the parent's `events.jsonl` — merging the two logs needs an IPC channel,
+  which is not part of this release.
+- The handshake deadline is 2000ms by default. The design said 500ms; measured preload cost is
+  ~40ms here, but cold `windows-latest` runners were slow enough to produce false negatives.
+- `runtime.allowChildProcess: true` is still required for a supervised child to start: the broker
+  decides *which* children, Node only understands on or off, and both have to agree.
 
 ## [1.3.0] - 2026-11-29
 

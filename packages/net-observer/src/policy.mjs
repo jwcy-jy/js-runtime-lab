@@ -147,7 +147,10 @@ export function auditBlocked(rec, at, extra) {
     host: r.host || '',
     method: r.method || '',
     url: r.url || '',
-    // protocol 指明是哪一层拒的（fetch / xhr / net / http / https / dgram / dns），
+    // target 必须与 network_request 那条一致：只有请求侧带 target、拦截侧不带，
+    // 「这条被拒的是谁」就要回去配对前一条事件才知道，等于审计断了半截。
+    target: e.target || r.target || r.host || '',
+    // protocol 指明是哪一层拒的（fetch / xhr / net / http / https / tls / http2 / dgram / dns），
     // 同一份审计里必须能分辨，否则事后无法判断拦截点是否真的生效。
     protocol: e.protocol || r.kind || '',
     transport: 'denied',

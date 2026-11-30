@@ -212,7 +212,7 @@ export function installNetObserver(opts) {
     try {
       if (shouldRecord()) {
         record(rec, 'network_response', auditBlocked(rec, at, {
-          mode, reason: decision.reason, durationMs: 0, protocol: proto,
+          mode, reason: decision.reason, durationMs: 0, protocol: proto, target,
         }));
       }
     } catch (auditErr) {

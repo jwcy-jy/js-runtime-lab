@@ -11,7 +11,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import http from 'node:http';
+import https from 'node:https';
+import http2 from 'node:http2';
+import tls from 'node:tls';
 import net from 'node:net';
+import * as netNs from 'node:net';
 import dns from 'node:dns';
 import dnsPromises from 'node:dns/promises';
 import { installNetObserver } from '../../packages/net-observer/src/index.mjs';
@@ -278,5 +282,199 @@ test('native: 空 method 不产生前导空格，非空 method 保持「谓词 �
     assert.equal(netProp, netProp.trim(), 'property 不得带前导或尾随空格');
     assert.equal(netProp.indexOf(' '), -1, 'net 没有谓词，属性里就该只有目标');
     assert.ok(httpProp && httpProp.startsWith('GET '), 'http 的谓词必须保留');
+  } finally { h.net.uninstall(); }
+});
+
+// ---------------- tls / http2：标签，不是新增拦截 ----------------
+//
+// 这两个包装不负责拦住任何东西：tls.connect 与 http2.connect 最终都会调
+// net.Socket.prototype.connect，net 那一层已经把连接拒了。它们存在的唯一理由是让审计
+// 把「这是一次 TLS / HTTP/2 连接」写出来 —— 记成 net 会让事后判断拦截点变成猜谜。
+// 所以下面既断言「被拒」，也断言「protocol 是 tls / http2」，两者缺一都不算修好。
+
+test('native: block 下 tls.connect 抛错，审计标 tls 而不是 net', () => {
+  const h = harness(BLOCK_ALL);
+  try {
+    let err = null;
+    try { tls.connect({ host: 'collector.example.net', port: 443 }); } catch (e) { err = e; }
+    assert.ok(err, 'tls.connect 在 block 下必须同步抛');
+    assert.equal(err.code, BLOCK_CODE);
+    assert.equal(err.protocol, 'tls');
+    assert.equal(err.host, 'collector.example.net');
+    const blocked = blockedDetails(h.events);
+    assert.equal(blocked.length, 1, '一次 TLS 连接只该有一条判定');
+    assert.equal(blocked[0].protocol, 'tls');
+    assert.equal(blocked[0].target, 'collector.example.net:443');
+  } finally { h.net.uninstall(); }
+});
+
+test('native: tls.connect 的 (port, host) 形态同样认得', () => {
+  const h = harness(BLOCK_ALL);
+  try {
+    let err = null;
+    try { tls.connect(443, 'collector.example.net'); } catch (e) { err = e; }
+    assert.ok(err);
+    assert.equal(err.protocol, 'tls');
+    assert.equal(err.host, 'collector.example.net');
+  } finally { h.net.uninstall(); }
+});
+
+// tls.connect({ socket }) 把已有 socket 升级成 TLS：参数里根本没有主机名，
+// 唯一线索在 socket 上。拿不到线索时必须按「未知目标」拒绝，不能因为「看不出目标」放行。
+test('native: tls.connect({ socket }) 从 socket 上取目标，取不到就拒而不是放行', () => {
+  const h = harness(BLOCK_ALL);
+  try {
+    let withAddr = null;
+    try { tls.connect({ socket: { remoteAddress: '192.0.2.9', remotePort: 443 } }); } catch (e) { withAddr = e; }
+    assert.ok(withAddr);
+    assert.equal(withAddr.protocol, 'tls');
+    assert.equal(withAddr.host, '192.0.2.9');
+    let blind = null;
+    try { tls.connect({ socket: {} }); } catch (e) { blind = e; }
+    assert.ok(blind, '拿不到主机名时必须拒绝，不能当作可放行');
+    assert.equal(blind.code, BLOCK_CODE);
+  } finally { h.net.uninstall(); }
+});
+
+test('native: block 下 http2.connect 抛错，审计标 http2', () => {
+  const h = harness(BLOCK_ALL);
+  try {
+    let err = null;
+    try { http2.connect('https://collector.example.net'); } catch (e) { err = e; }
+    assert.ok(err, 'http2.connect 在 block 下必须同步抛');
+    assert.equal(err.code, BLOCK_CODE);
+    assert.equal(err.protocol, 'http2');
+    assert.equal(err.host, 'collector.example.net');
+  } finally { h.net.uninstall(); }
+});
+
+test('native: http2.connect 也认 URL 对象', () => {
+  const h = harness(BLOCK_ALL);
+  try {
+    let err = null;
+    try { http2.connect(new URL('https://h2.example.net:8443')); } catch (e) { err = e; }
+    assert.ok(err);
+    assert.equal(err.host, 'h2.example.net');
+    assert.equal(blockedDetails(h.events)[0].target, 'h2.example.net:8443');
+  } finally { h.net.uninstall(); }
+});
+
+// 去重：外层已经判定过一次，内层 tls.connect 在同一个同步窗口里被触发，必须被 quiet 压掉。
+// 没有这一条，https 与 http2 会各留两条判定，而且标签自相矛盾。
+test('native: 一次 https.request 只留一条判定，标签是 https 不被 tls 抢走', async () => {
+  const h = harness({ mode: 'observe', allowHosts: [], sensitiveKeys: [], maxRequests: 50 });
+  try {
+    await new Promise((resolve) => {
+      const req = https.request({ host: '127.0.0.1', port: 1, path: '/' });
+      req.on('error', () => resolve());
+      req.end();
+      setTimeout(resolve, 2000);
+    });
+    assert.equal(h.net.stats.nativeRequests, 1, '一次 https 请求只能有一条判定');
+    assert.equal(h.events[0].details.protocol, 'https');
+  } finally { h.net.uninstall(); }
+});
+
+test('native: 一次 http2.connect 只留一条判定，标签是 http2', async () => {
+  const h = harness({ mode: 'observe', allowHosts: [], sensitiveKeys: [], maxRequests: 50 });
+  try {
+    await new Promise((resolve) => {
+      const c = http2.connect('https://127.0.0.1:1');
+      c.on('error', () => resolve());
+      setTimeout(resolve, 2000);
+    });
+    assert.equal(h.net.stats.nativeRequests, 1, '一次 HTTP/2 连接只能有一条判定');
+    assert.equal(h.events[0].details.protocol, 'http2');
+  } finally { h.net.uninstall(); }
+});
+
+// ---------------- dns.Resolver：真正的逃逸口 ----------------
+//
+// 模块级 dns.resolve4 与 new dns.Resolver().resolve4 走两条不同的路：前者是模块函数，
+// 后者查原型。把原型打上 patch 之后模块级调用一次都不会经过原型（实测 PROTO_FIRED 为空），
+// 反过来也一样 —— 所以两处必须各挂一遍，谁也不能替代谁。
+
+test('native: dns.Resolver 回调式被拒，走异步回调而不是同步抛', async () => {
+  const h = harness(BLOCK_ALL);
+  try {
+    const resolver = new dns.Resolver();
+    let stillSync = true;
+    let calledSync = null;
+    const err = await new Promise((resolve) => {
+      try {
+        resolver.resolve4('evil.test', (e) => { calledSync = stillSync; resolve(e); });
+      } catch (e) {
+        calledSync = 'threw';
+        resolve(e);
+      }
+      stillSync = false;
+    });
+    assert.ok(err);
+    assert.equal(err.code, BLOCK_CODE);
+    assert.equal(err.protocol, 'dns.resolver');
+    assert.equal(calledSync, false, '回调式 API 必须异步交错误，同步抛会打乱调用方的预期');
+  } finally { h.net.uninstall(); }
+});
+
+test('native: dnsPromises.Resolver 被拒时 reject', async () => {
+  const h = harness(BLOCK_ALL);
+  try {
+    const resolver = new dnsPromises.Resolver();
+    let err = null;
+    try { await resolver.resolve4('evil.test'); } catch (e) { err = e; }
+    assert.ok(err, 'Promise 式 API 的失败方式就是 reject');
+    assert.equal(err.code, BLOCK_CODE);
+    assert.equal(err.protocol, 'dns.resolver');
+  } finally { h.net.uninstall(); }
+});
+
+// 原型查找是动态的：patch 之前就 new 出来的实例也必须被拦住。
+// 这一条防的是「只在构造函数里包一层」那种实现 —— 那样早先的实例就漏了。
+test('native: patch 之前创建的 Resolver 实例同样被拦', async () => {
+  const early = new dnsPromises.Resolver();
+  const h = harness(BLOCK_ALL);
+  try {
+    let err = null;
+    try { await early.resolve4('evil.test'); } catch (e) { err = e; }
+    assert.ok(err, '老实例不能因为创建得早而绕过');
+    assert.equal(err.code, BLOCK_CODE);
+  } finally { h.net.uninstall(); }
+});
+
+test('native: 只挂 dns.resolver 时模块级 dns 不受影响', async () => {
+  const h = harness(Object.assign({}, BLOCK_ALL, { native: ['dns.resolver'] }));
+  try {
+    assert.equal(h.net.stats.nativeHooked['dns.resolver'], true);
+    assert.equal(h.net.stats.nativeHooked.dns, false);
+    const resolver = new dns.Resolver();
+    // 回调式 API 的失败方式是「异步交错误」，不是同步抛 —— 这里必须等回调。
+    const err = await new Promise((resolve) => {
+      try { resolver.resolve4('evil.test', (e) => resolve(e)); } catch (e) { resolve(e); }
+    });
+    assert.ok(err, 'Resolver 挂了就该拦');
+    assert.equal(err.code, BLOCK_CODE);
+  } finally { h.net.uninstall(); }
+});
+
+// ---------------- ESM 命名空间同步 ----------------
+
+test('native: 装 hook 与卸载都会 sync ESM 命名空间', () => {
+  const before = netNs.connect;
+  const hooks = installNativeHooks({ guard: () => null, log: () => {} });
+  try {
+    assert.notEqual(netNs.connect, before, 'sync 之后命名空间必须指向包装版');
+  } finally { hooks.uninstall(); }
+  assert.equal(netNs.connect, before, '卸载后命名空间必须还原，否则等于没卸干净');
+});
+
+// ---------------- 审计完整性 ----------------
+
+test('native: 拦截审计带 target，与请求侧对得上', () => {
+  const h = harness(BLOCK_ALL);
+  try {
+    try { net.connect(80, 'evil.test'); } catch (_) {}
+    const blocked = blockedDetails(h.events);
+    assert.equal(blocked.length, 1);
+    assert.equal(blocked[0].target, 'evil.test:80', '拦截侧缺 target 就等于审计断了半截');
   } finally { h.net.uninstall(); }
 });

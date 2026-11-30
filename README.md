@@ -56,7 +56,7 @@ $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ## Quick start
 
 ```bash
-# unit tests (83 specs across 11 files)
+# unit tests (117 specs across 12 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
@@ -163,6 +163,13 @@ All of these can be supplied through `.env` instead of the shell. Scalar overrid
 
 The two new switches accept the same spellings as the JSON: `JS_RUNTIME_NET_ALLOW_LOOPBACK=off`
 and `JS_RUNTIME_NET_NATIVE=none` mean the same thing as `false` in `config/default.json`.
+`JS_RUNTIME_NET_NATIVE` also takes a comma list, which hooks only those protocols. A protocol you
+leave out is neither audited nor refused through its own module entry, so a list is a way to
+narrow what you observe, not a way to make a smaller-but-equally-safe sandbox. Two overlaps are
+worth knowing, and both were measured rather than assumed: leaving `tls` or `http2` out while
+keeping `net` still refuses the connection (measured: `JRL_NET_BLOCKED/net`), it only costs you
+the correct label; leaving `net` out while keeping `tls` still refuses `tls.connect`, because
+the explicit wrapper decides before the socket is built.
 
 Defaults: concurrency 2, timeout 3000 ms, memory 128 MB, 10000 trace events, 4 KB per event,
 10 MB per task. `config/policy.json` allows four mock operations and denies `exec_system_command`,
@@ -209,10 +216,11 @@ broken. Two layers do this, and they cover different surfaces:
 |---|---|---|
 | Browser API surface | `fetch`, `XMLHttpRequest` | v1.2.0 |
 | Node module surface | `node:net`, `node:http`, `node:https`, `node:dgram`, `node:dns`, `node:dns/promises` | v1.3.0 |
+| Node module surface, remainder | `node:tls`, `node:http2`, `dns.Resolver` (callback and promise) | v1.4.0 |
 
-Both layers emit `network_request` / `network_response` events into the same trace as every other
-observation, and both honour the same `net.mode` and `net.allowHosts`. A sample that imports
-`node:http` instead of calling `fetch` therefore lands in the same table as one that does.
+Every one of them emits `network_request` / `network_response` events into the same trace as the
+other observations, and all honour the same `net.mode` and `net.allowHosts`. A sample that
+imports `node:http` instead of calling `fetch` therefore lands in the same table as one that does.
 
 `XMLHttpRequest` is hooked **only when the environment already provides it**. Node 22 has no such
 object, and the observer does not invent one: fabricating it would let a sample call an
@@ -277,7 +285,7 @@ The same run against the native layer (default mode, so nothing is denied):
   4   dns.promises   LOOKUP localhost                   [observed (no completion hook)]
 
 [js-runtime-lab] net stats     : requests=0 synthetic=0 passthrough=0 blocked=0 errors=0
-[js-runtime-lab] native        : hooked=net,http,https,dgram,dns,dns.promises  egress=4 blocked=0
+[js-runtime-lab] native        : hooked=net,http,https,tls,http2,dgram,dns,dns.promises,dns.resolver  egress=4 blocked=0
 ```
 
 `observed (no completion hook)` is deliberate wording, not a missing status. The native hooks sit on
@@ -317,31 +325,43 @@ the sample at a host you control if you want to see completed real responses.
 
 ### What this does not cover
 
-This is still an observation point, not a kernel-level network sandbox. v1.3.0 widens it from the
-browser API surface to the Node module surface, but four holes remain, and they are listed here
-rather than left for you to discover:
+This is still an observation point, not a kernel-level network sandbox. v1.4.0 closes the two
+module gaps that v1.3.0 left open and fixes the ESM caveat, but three holes remain, and they are
+listed here rather than left for you to discover:
 
-1. **`node:tls` and `node:http2` are not hooked.** A sample that calls `tls.connect()` directly, or
-   speaks HTTP/2 through `http2.connect()`, reaches the network without a `network_request` event.
-   `https.request` is covered because it goes through `node:https`; `tls.connect` underneath it is
-   never called by the sample.
-2. **Named imports taken before the hook is installed.** ESM snapshots the named exports of a
-   built-in module when its namespace is first created. If a module has already done
-   `import { request } from 'node:http'` before the patch lands, its binding still points at the
-   original function. The sandbox installs hooks before it dynamically imports the sample, so the
-   normal path is covered — but code evaluated earlier, or a dependency imported by the host itself,
-   is not.
-3. **Worker threads get their own module instances.** A `worker_threads` worker importing
+1. **Value-captured built-in functions.** `import net from 'node:net'` then `net.connect(...)` is
+   covered, and so is `import { connect } from 'node:net'` — the patch calls
+   `module.syncBuiltinESMExports()`, which re-points the named bindings of every namespace that was
+   already created. What no patch can reach is a *value* captured into a local variable
+   (`const { connect } = net` then calling `connect`) or passed to a callback before the hook was
+   installed. The sandbox installs hooks before it dynamically imports the sample, so the normal
+   path is covered — but a dependency that captured a reference at load time is not.
+2. **Worker threads get their own module instances.** A `worker_threads` worker importing
    `node:net` gets an unpatched copy, because the patch lives in the realm that installed it.
-4. **`child_process` is out of scope by design.** A sample that spawns another Node process has
-   left this layer entirely; containment there is the Job Object's job, and the child inherits
-   nothing from the parent's patches. Closing that is v2.0.0 work, not a patch to this one.
+3. **`child_process` is handled one layer up.** A sample that spawns another Node process leaves
+   this layer entirely, so the spawn itself is what v2.0.0 constrains — see "Child processes"
+   below. What is inherited is the preload, not the patch: the child re-installs its own hooks in
+   its own process, and a grandchild whose handshake fails is killed rather than trusted.
 
-Within those limits the block mode is real: a direct `net.connect`, `http.request`, `dns.lookup` or
-`dgram` send is rejected before any packet is built, and the rejection is audited first. What the
-layer cannot do is stop code that never goes through these modules. Node 22's permission model has
-no network flag, so there is no cheaper backstop underneath — the OS-level containment in "Scope and
-intended use" is the part that actually holds when this layer is bypassed.
+Two clarifications about layers that now look covered but are worth understanding:
+
+- **`node:tls` and `node:http2` are wrapped for labelling, not for the stop.** Both are audited
+  with their own `protocol` (`tls`, `http2`), so an `https.request` is no longer mislabelled as
+  plain `net`. The call that actually gets refused is `net.Socket.prototype.connect`, which both
+  of them go through — the explicit wrapper exists because the audit has to say which API the
+  sample reached for, not because `tls.connect` is a separate door.
+- **`dns.Resolver` is a separate door.** `dns.resolve4(...)` and `new dns.Resolver().resolve4(...)`
+  do not share a code path, so the module-level functions and the prototype methods are patched
+  separately and reported under `dns` and `dns.resolver`. A resolver instance created *before* the
+  hook is installed is still refused, because the lookup goes through the (patched) prototype at
+  call time.
+
+Within those limits the block mode is real: a direct `net.connect`, `http.request`, `dns.lookup`,
+`tls.connect`, `http2.connect`, `dns.Resolver#resolve4` or `dgram` send is rejected before any
+packet is built, and the rejection is audited first. What the layer cannot do is stop code that
+never goes through these modules. Node 22's permission model has no network flag, so there is no
+cheaper backstop underneath — the OS-level containment in "Scope and intended use" is the part
+that actually holds when this layer is bypassed.
 
 ## Child processes
 
@@ -355,7 +375,8 @@ child before the sample is imported.
   "mode": "deny",
   "maxDepth": 1,
   "maxSpawns": 4,
-  "allowNode": true
+  "allowNode": true,
+  "handshakeTimeoutMs": 2000
 }
 ```
 
@@ -377,6 +398,7 @@ The refusal reason is a closed vocabulary, so a log reader never has to guess:
 ```
 mode_deny  depth_exceeded  budget_exhausted  non_node_not_allowed
 shell_not_allowed  detached_not_allowed  flag_injection  sync_not_supported  no_target
+handshake_timeout
 ```
 
 `no_target` is the one refusal that is easy to get wrong by accident: the first argument to
@@ -401,17 +423,80 @@ samples that used to exercise the process cap now exercise the broker instead: `
 That is the intended direction — whichever guard stands first is the one you observe — but it means
 the process-cap path is only reachable with `spawn.mode` set to `supervise`.
 
-**What this does not cover yet.** `supervise` currently starts the child without a preload, so a
-grandchild runs outside both the net observer and the broker. The broker prints a warning on
-stderr when you turn it on. Preload, nonce handshake, and environment scrubbing land in the next
-commit; until then `deny` is the only mode with a complete story.
+### A supervised child is a handshaked child
+
+Starting a child is the easy half. The half that matters is proving the child is actually inside
+the boundary, because a child that silently failed to install its hooks looks exactly like one
+that succeeded: same exit code, same empty stderr, same nothing in the trace.
+
+Every supervised child therefore gets a preload (`packages/child-broker/src/preload.mjs`) through
+`--import`, which installs the net observer and the broker in *its* process before the sample
+runs. It then writes one line to stderr:
+
+```
+[jrl-handshake] <nonce>
+```
+
+The nonce is 16 random bytes generated per spawn and passed only through the child's environment.
+The broker holds the stderr pipe open, reads the *first* line, compares it exactly, then releases
+the pipe so the child cannot block on a full buffer. Anything else — a wrong nonce, a missing line,
+the child exiting first — kills the child with `SIGKILL` and writes an audit event with
+`reason: 'handshake_timeout'`.
+
+Why the handshake exists at all: there are three ways a preload can fail, and only one of them is
+quiet.
+
+| Failure | What you see without a handshake | Detected? |
+|---|---|---|
+| The file is missing | `ERR_MODULE_NOT_FOUND`, child dies | Loud already — no handshake needed |
+| The preload throws | Uncaught exception, child dies | Loud already — no handshake needed |
+| The preload swallows its own error | Child runs normally, zero hooks, empty trace | **Only the handshake catches this** |
+
+`handshakeTimeoutMs` defaults to 2000ms. The design originally said 500ms; measured preload cost
+here is about 40ms, but cold `windows-latest` CI runners are slow enough that 500ms produced
+false negatives — a healthy task killed as if it had failed to handshake.
+
+### The environment is rebuilt, not inherited
+
+A supervised child does not receive the sample's `opts.env`. It receives an allow-list of OS facts
+(`SystemRoot`, `TEMP`, `PATH`, `COMSPEC`, `PATHEXT`, `APPDATA`, …) plus the `JRL_*` strategy the
+broker injects. This is not tidiness — it is the difference between a boundary and a suggestion:
+
+- `NODE_OPTIONS=--allow-fs-read=*` in a child's environment is enough to read `C:/Windows/win.ini`
+  under an otherwise intact `--permission` model.
+- `NODE_OPTIONS=--import=<anything>` runs *before* the preload, so a sample that supplies it gets
+  its own code executed ahead of the hooks that are supposed to constrain it.
+
+Filtering is not enough for either of those: one missed variable and the whole layer is gone. The
+sample's environment is discarded whole and rebuilt from the allow-list, which is closed rather
+than a denylist.
+
+```bash
+npm run run:one -- samples/authorized/spawn-env-escape-probe.mjs   # env attempt, refused in deny
+```
+
+Under `supervise` the same sample shows what the child actually received:
+
+```json
+"child": { "nodeOptions": null, "escapeMarker": null, "spawnMode": "supervise" }
+"spawn": { "spawned": 1, "handshakes": 1, "handshakeFailures": 0 }
+```
+
+`nodeOptions: null` is the finding. The sample set `NODE_OPTIONS` on its own spawn call; the child
+never saw it.
+
+**What this still does not cover.** The preload installs hooks that refuse, not hooks that report:
+a grandchild's blocked `net.connect` is real, but it does not appear in the parent's
+`events.jsonl`. Merging those two logs needs an IPC channel, which is not part of v2.0.0. A
+grandchild's *observations* are therefore empty even when its *refusals* are enforced.
 
 `supervise` also still sits behind Node's own permission model, which has no policy for child
 processes — only `--allow-child-process`, on or off. With the shipped `runtime.allowChildProcess:
 false` the broker approves the call and the runtime still refuses it with `ERR_ACCESS_DENIED`; the
 child re-checks `process.permission.has('child')` and warns about exactly that. Set
-`runtime.allowChildProcess: true` to see a supervised child actually run — and note that once you
-do, the sample holds a permission the broker does not own until the preload lands.
+`runtime.allowChildProcess: true` to see a supervised child actually run. That flag stays a blunt
+instrument — the broker decides *which* children are allowed, but Node still only understands
+on or off, so the two must be configured together or nothing starts.
 
 `syncBuiltinESMExports()` is called after patching, so `import { spawn } from 'node:child_process'`
 at the top of a sample still reaches the broker. A sample that copies the reference into a local
@@ -433,9 +518,11 @@ packages/
   proxy-observer/    Proxy-based trace collection
   net-observer/      egress hooks (observe and block modes)
                      index.mjs   fetch / XMLHttpRequest
-                     native.mjs  node:net / http / https / dgram / dns
+                     native.mjs  node:net / http / https / tls / http2 / dgram / dns / dns.Resolver
                      policy.mjs  the single allow/deny rule
   child-broker/      child_process policy (deny and supervise modes)
+                     index.mjs    the policy, the argv builder, env allow-list
+                     preload.mjs  what a supervised child installs before the sample
   trace-schema/      hand-written schema checks + redact()
   policy-engine/     shim review (allow mock / deny system, file, network)
   adapters/          dsh-mcp / rea-v8-inspector / rea-gateway

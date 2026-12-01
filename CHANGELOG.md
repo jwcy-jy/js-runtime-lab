@@ -80,12 +80,20 @@ All notable changes to this project are documented here. The format follows
   `tests/manual/p0/p01-standalone.sh` hard-coded both a specific Node build and the checkout root,
   so running it anywhere else failed and reading it told you whose machine produced it. The script
   now derives the root from its own location and takes `NODE_BIN` from the environment. In
-  `docs/design-v2.0.0-isolation.md` the account name, the two Node install paths and one
-  machine-derived AppContainer SID became `<user>`, `<node-22>` / `<node-26>` and
-  `S-1-15-2-<appcontainer-sid>`; every measurement, error code and byte count is unchanged, because
+  `docs/design-v2.0.0-isolation.md` the two Node install paths and one machine-derived AppContainer
+  SID became `<node-22-install>` / `<node-26-install>` and `S-1-15-2-<appcontainer-sid>`; every
+  measurement, error code and byte count is unchanged, because
   those are the evidence the design rests on. Windows system paths (`C:/Windows`, `C:/Users/Public`)
   and the public integrity-level constants (`S-1-16-8192`, `S-1-16-4096`) stay as they are: they name
   the probe target, not the operator. `.gitignore` gains `*.jks`, `id_rsa*` and `.ssh/`.
+
+  The account is not named in any form, not even a masked one. A role-name placeholder was the
+  first attempt and it is the wrong shape: it still says "there was a specific account here", and a
+  masked variant leaks the leading characters plus the fact of a Windows profile existing at all. What the
+  document needs is the *distinction* between two Node installs, not their addresses, so the two
+  placeholders now say `-install` and a footnote states that the difference that matters is the
+  directory DACL. Anything that has to be reproducible uses `%USERPROFILE%` or a value derived at
+  runtime, never a literal path from the machine that happened to run the probe.
 
 - **The MCP gateway reports the policy verdict along with the recommendation, and never claims it applied one.**
   `reviewRequired: true` sat in `config/policy.json` with no consumer: `invoke_tool run_sample` returned `analysis.recommendations`

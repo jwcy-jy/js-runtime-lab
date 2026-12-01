@@ -331,14 +331,16 @@ CI 门槛：Node 22/24 × Ubuntu/Windows 四 job 全绿后才动 tag。
 
 ```
 OS        Microsoft Windows 11 家庭版 中文版  10.0.26100
-User      <user>（非管理员 / 无密码账户）   IsInRole(Administrator)=False
+User      %USERPROFILE% 所指账户（非管理员 / 无密码账户）   IsInRole(Administrator)=False
 Integrity Mandatory Label\Medium Mandatory Level  S-1-16-8192
-Node      v22.22.2（<node-22>/node.exe）
+Node      v22.22.2（<node-22-install>/node.exe，不在 %USERPROFILE% 下）
 whoami /priv 只有 5 项：
   SeShutdownPrivilege / SeChangeNotifyPrivilege(Enabled) / SeUndockPrivilege
   / SeIncreaseWorkingSetPrivilege / SeTimeZonePrivilege
 即：**没有 SeAssignPrimaryToken、没有 SeIncreaseQuota、没有 SeImpersonate。**
 ```
+
+`<node-22-install>` / `<node-26-install>` 只代表「这台机器上的两个独立 Node 安装目录」。路径与账户名都不写进仓库，也不做半遮 —— 它们唯一的区别是目录 DACL，而 DACL 的差别正是 §9.6 第 2 条结论所依赖的东西。
 
 家庭版决定了 `Get-WindowsOptionalFeature -Online` 直接报 `The requested operation requires elevation`，Windows Sandbox / Hyper-V 这条路在测机上不可用 —— 所以下面测的是「非提权、无虚拟化兜底」的最坏情况。
 
@@ -409,7 +411,7 @@ Error: EPERM: operation not permitted, lstat 'D:\'
 ### 9.6 低 IL 档的实现约束（写进 v3.0.0 的实现清单）
 
 1. **降标签必须带单引号并断言返回值。** `icacls $p /setintegritylevel (OI)(CI)L` 在 PowerShell 里会把 `(OI)` 当命令解析，报 `The term 'OI' is not recognized`，**但脚本继续往下跑** —— 静默变成「以为降了其实没降」。必须写 `icacls $p /setintegritylevel '(OI)(CI)L'` 并检查输出里没有 `Failed processing`。
-2. **能否跑 Node 取决于 node 可执行文件所在路径的 ACL。** 同一台机上 `<node-26>/node.exe` 在低 IL 下 `Access is denied`（RC=5），而 `<node-22>/node.exe` 正常输出 `v22.22.2`。实现里不能假设「低 IL 下 node 一定能跑」，要探测后再决定是否降级。
+2. **能否跑 Node 取决于 node 可执行文件所在路径的 ACL。** 同一台机上 `<node-26-install>/node.exe` 在低 IL 下 `Access is denied`（RC=5），而 `<node-22-install>/node.exe` 正常输出 `v22.22.2`。实现里不能假设「低 IL 下 node 一定能跑」，要探测后再决定是否降级。
 3. **`CreateRestrictedToken` 不要传 `SID_AND_ATTRIBUTES[]` 数组。** 数组 marshal 会报 `err=534`（`Arithmetic result exceeded 32 bits`），flags-only 形态完全正常。之前那条「API 不可用」的判断是 marshal 问题，不是能力问题。
 
 ### 9.7 v3.0.0 的边界口径（据此收敛）

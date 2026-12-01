@@ -27,6 +27,18 @@ All notable changes to this project are documented here. The format follows
 - **The analyzer survives a summary with no `missing_apis`, and splits only the first dot.** A
   missing field used to throw; a property named `location.host.name` was split into three parts and
   lost its target. Both now degrade to something readable.
+- **Every trace event now carries a `caller`.** Events had `target` / `property` / `type` / `status`
+  and nothing about who read the property, so the trace could not distinguish the sample probing an API
+  from a library touching it in passing — the `performance.markResourceTiming` event looked identical
+  either way, and the v1.4.1 misdiagnosis started exactly there. Each event now records the innermost
+  stack frame outside the shim itself, reduced to `file@function` (no paths, no line numbers: events are
+  written to disk and line numbers drift with every refactor). Frames that are still inside the shim
+  become `shim:<file>`, and a trace written before this change reads `<none>` rather than being
+  guessed at. `summary.callers` holds the distribution, the analyzer and the report both surface it,
+  and a recommendation whose reads are entirely library-side is marked as such instead of being
+  presented as something the sample needs. Reading a property the host already provides is now
+  recorded once, before the sample is imported, so "the sample never touched `navigator`" can be told
+  apart from "the shim shadowed something real".
 - **The environment shim forwards `performance` members it does not fake.** The shim replaced
   `globalThis.performance` with an allow-list `Proxy`, but the real object sits underneath it and
   `undici` calls `performance.markResourceTiming()` when a response ends. That call landed on a

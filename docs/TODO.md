@@ -1,6 +1,6 @@
 # 待办与基线
 
-最后更新：2026-12-01 · 基线 `b559c7b` + 本轮契约与口径修正（未发布）· 单元测试 **145 pass / 0 fail**（17 文件）
+最后更新：2026-12-01 · 基线 `79e14ce` + 事件归属（未发布）· 单元测试 **150 pass / 0 fail**（17 文件）
 
 这份清单取代 `docs/IMPROVEMENT-PLAN-SANDBOX-EXCLUDED.md`（2026-11-10 的实测快照）。
 那份文档被 `.gitignore:51` 当作内部工作笔记忽略，**不在仓库里**，只在本机保留取证；
@@ -24,7 +24,8 @@
 | B6 | `TraceSummarySchema` / `TaskResultSchema` 实装校验（字段清单对齐 runtime-host 的 summary 字面量）；`runtime-host` 落盘前 parse，`analyzer` 用不抛的 `summaryProblems()` 体检并把问题写进 observations，报告首屏渲染 `contract_ok` | `packages/trace-schema/src/index.mjs` · `apps/runtime-host/src/index.mjs` · 本轮 |
 | B3（一部分） | 报告不再手搓 summary：`run-demo.mjs` 原来把 `duration_ms` 写死 0、`truncated` 写死 false，现在用刚写盘并过 schema 的那一份；概览区新增契约告警 | `scripts/run-demo.mjs` · `apps/report-engine/src/index.mjs` · 本轮 |
 | D2 | `missing_apis` 的生成抽成纯函数 `missingApisFromEvents()` 并加断言钉住「同一份 events 两次调用逐字节相等」；schema 拒绝重复项；analyzer 与 events 对账，不一致就写进 observations | `apps/runtime-host/src/index.mjs` · 本轮 |
-| C3（一部分） | 新增 4 个测试文件、`tests/unit/trace-contract.test.mjs` 9 条。总数 117 → **145**（17 文件） | `tests/unit/` · 837/891dad8/9376e8d/本轮 |
+| D1 | 每条事件带 `caller`（形如 `文件@函数`，不含路径与行列号）：`emit()` 取栈里第一个不在垫片内的帧，整条栈都在垫片内时记 `shim:<file>`，认不出记 `unattributed`，旧 trace 记 `<none>`。`summary.callers` 存分布，analyzer 与报告都渲染它；只有库在读的缺失项标 `only_library_reads`。另加一次性 `globalThis.preexisting` 快照，用来区分「宿主本来就有的」与「垫片补的」 | `packages/proxy-observer/src/index.mjs` · `apps/runtime-host/src/index.mjs` · 本轮 |
+| C3（一部分） | 新增 4 个测试文件；`trace-contract` 12 条 + `proxy-observer` 9 条。总数 117 → **150**（17 文件） | `tests/unit/` · 837/891dad8/9376e8d/本轮 |
 
 `JRL_TRACE_DIR` 不算 C2 的漏项：`child.mjs` 确实不读它，读它的是
 `samples/authorized/crash-tree.mjs:7` 与 `process-tree.mjs:10`（两个样本往 trace 目录写 PID 文件）。
@@ -75,13 +76,7 @@ kitsune 那条「标记跨层不一致」的判据是同一件事。
 `run-demo.mjs:35`、`run-one.mjs:71`、`net-observe.mjs:157`。`apps/` 下零调用。
 `reviewRequired: true` 打出来后没有人消费：网关跑样本时不做这一步审核。
 
-**D1 · trace 事件没有调用归属，分不清「样本主动探测」与「库内部调用」。**
-事件只有 `target` / `property` / `type` / `status`，没有栈归属。所以
-`performance.markResourceTiming` 那条事件，从 trace 上看不出是 undici 调的（真实情况）
-还是样本调的。v1.4.1 那次的误诊根子就在这里 —— 读 trace 的人被迫自己猜调用方，
-猜错了要花一轮才能纠正。
-最小改法：事件加 `caller`（取 `new Error().stack` 的第二帧，只留文件基名 + 函数名）。
-改动会动 19 个样本的回归基线，必须单独提交。
+_（D1 已于本轮修掉，见「已修」表。P0 现在只剩 B5。）_
 
 ---
 
@@ -131,14 +126,12 @@ kitsune 那条「标记跨层不一致」的判据是同一件事。
 
 ## 排期建议
 
-1. **D1（事件加 `caller`）**。它是本轮唯一还开着、且直接让结论出错的 P0 ——
-   没有归属，读 trace 的人就只能猜，猜错了要花一轮纠正。会动 19 个样本的基线，单独提交。
-2. **B5（把 `reviewRequired: true` 接进网关那一跳）**。审核打出来没人消费，
-   等于告诉了使用者一件没发生的事。
-3. **B1 + B2 一起做**：都是「配置声明了一个不存在的形态」，一次改完。
-4. **B3 剩下的三格 + A5 的报告侧标注**（`enforced-by` / `declared-only`）一起做，同属「报告要能自证」。
-5. **C1 一行补上**，顺手。
-6. **v3.0.0 isolate-low 冻结**（见上「已评估、不做」）。它只买到写隔离，
+1. **B5（把 `reviewRequired: true` 接进网关那一跳）**。审核打出来没人消费，
+   等于告诉了使用者一件没发生的事。也是现在 P0 上唯一还开着的一条。
+2. **B1 + B2 一起做**：都是「配置声明了一个不存在的形态」，一次改完。
+3. **B3 剩下的三格 + A5 的报告侧标注**（`enforced-by` / `declared-only`）一起做，同属「报告要能自证」。
+4. **C1 一行补上**，顺手。
+5. **v3.0.0 isolate-low 冻结**（见上「已评估、不做」）。它只买到写隔离，
    优先级低于「现有结论对不对」。
 
 ---
@@ -147,4 +140,4 @@ kitsune 那条「标记跨层不一致」的判据是同一件事。
 
 每条都附了文件与行号。行号会随重构漂移，检索关键词比行号可靠：
 `policy.deny`、`'66 (gateway)'`、`createServer`、`missingApisFromEvents`、
-`summaryProblems`、`markResourceTiming`、`contract_ok`。
+`summaryProblems`、`markResourceTiming`、`contract_ok`、`callerBreakdown`、`captureCaller`。

@@ -39,6 +39,24 @@ const ENV_ALLOW = [
 ];
 
 /**
+ * 按 caller 汇总事件来源，例如 { 'read-navigator.mjs@Module.run': 4, 'undici@lib/web/fetch/index.js': 1 }。
+ *
+ * 用途是回答「这份 trace 里有多少结论其实是库替样本做出的」——那是分布问题，
+ * 所以汇总而不是逐条列。旧版本子进程写的 trace 没有 caller，归到 '<none>'，不猜。
+ * @param {Array<{caller?: string}>} events
+ * @returns {Object<string, number>}
+ */
+export function callerBreakdown(events) {
+  const out = {};
+  for (const e of (events || [])) {
+    if (!e) continue;
+    const key = typeof e.caller === 'string' && e.caller ? e.caller : '<none>';
+    out[key] = (out[key] || 0) + 1;
+  }
+  return out;
+}
+
+/**
  * 从事件流推出缺失清单。
  *
  * 是纯函数是为了能被单测钉住：同一份 events 两次调用必须逐字节相等。
@@ -307,6 +325,7 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       spawn: (final && final.spawn) || null,
       spawn_spawned: (final && final.spawn && final.spawn.spawned) || 0,
       spawn_denied: (final && final.spawn && final.spawn.denied) || 0,
+      callers: callerBreakdown(events),
     };
 
     // 落盘前先体检。这两个文件是报告的唯一凭据：写出一份自己都不合规的

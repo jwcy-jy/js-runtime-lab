@@ -44,6 +44,38 @@ test('observer: 读两次不会把 missing 变成 observed', () => {
   assert.equal(hits.length, 2);
   assert.ok(hits.every((e) => e.status === 'missing'));
 });
+test('observer: 事件带调用归属，且认得出是测试文件自己读的', () => {
+  // D1：没有归属的事件，读 trace 的人分不清"样本主动探测"与"库内部调用"。
+  const { observer, events } = collect('v2');
+  observer.scope.navigator.userAgent;
+  const ev = events.find((e) => e.target === 'navigator' && e.property === 'userAgent');
+  assert.equal(typeof ev.caller, 'string');
+  // 这条是测试文件自己读的，所以归属必须指回本文件 —— 指到 proxy-observer 自己
+  // 就等于什么都没说（那份答案永远一样）。
+  assert.ok(ev.caller.startsWith('proxy-observer.test.mjs'), 'unexpected caller: ' + ev.caller);
+  assert.ok(!ev.caller.includes('proxy-observer/src'), 'caller must not be the shim itself: ' + ev.caller);
+});
+
+test('observer: caller 只留文件基名与函数名，不带路径与行列号', () => {
+  // 事件会落盘。行号随重构漂移，写进去就是给未来的读者埋一颗过期子弹。
+  const { observer, events } = collect('v2');
+  observer.scope.navigator.userAgent;
+  const ev = events.find((e) => e.target === 'navigator' && e.property === 'userAgent');
+  assert.ok(!/[\\/]/.test(ev.caller), 'caller must not contain a path separator: ' + ev.caller);
+  assert.ok(!/:d+/.test(ev.caller), 'caller must not contain a line number: ' + ev.caller);
+});
+
+test('observer: 样本 import 之前就读一次，用来区分宿主自带与垫片补的', () => {
+  // 没有这一条，"样本没读 navigator，但 trace 里全是 navigator" 无法判读。
+  const { observer, events } = collect('v2');
+  observer.globalThisPatch();
+  const ev = events.find((e) => e.target === 'globalThis' && e.property === 'preexisting');
+  assert.ok(ev, 'preexisting snapshot must be recorded');
+  assert.equal(ev.type, 'environment_check');
+  assert.ok(Array.isArray(ev.details.entries));
+  assert.ok(ev.details.entries.includes('navigator.userAgent'));
+});
+
 test('observer: performance 上原生存在的方法转发真实现，不返回 undefined', () => {
   // undici 在响应结束时会调 performance.markResourceTiming()。用纯假对象顶替
   // performance，任何真 fetch 都会崩在 TypeError: markResourceTiming is not a function，

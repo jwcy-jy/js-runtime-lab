@@ -17,7 +17,9 @@ but to produce an audit trail that says *why* each shim is needed and *who* appr
 2. **Run** — the sample executes in a separate Node 22 process with an explicit environment allow-list,
    a hard timeout, and an optional memory / process cap. The parent never inherits its own env into the child.
 3. **Observe** — a `Proxy` layer records reads, writes, and calls against the global objects and streams
-   them out as JSONL events.
+   them out as JSONL events. Every event carries a `caller` — the file and function that performed the
+   access — because "the sample read `navigator.userAgent`" and "undici read it on the way to a
+   response" call for different shims.
 4. **Analyze** — missing APIs are clustered into `add_mock_property` / `add_mock_method` suggestions.
 5. **Review** — the policy engine decides which suggestions may land. System commands, arbitrary file
    reads, and network egress are denied by default.
@@ -56,7 +58,7 @@ $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ## Quick start
 
 ```bash
-# unit tests (145 specs across 17 files)
+# unit tests (150 specs across 17 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed

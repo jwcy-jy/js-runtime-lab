@@ -38,21 +38,48 @@ export async function analyze(traceDir) {
     }
   }
 
+  // 归属分布：missing 事件是谁读出来的，直接决定这条建议该不该信。
+  // 样本自己读 = 它真的需要这个 API；库读出来的 = 换一个入口就可能不再需要。
+  // 以前这条信息不在 trace 里，v1.4.1 就因为把 undici 读的 markResourceTiming
+  // 当成样本的依赖，多花一轮才纠正。
+  const callers = {};
+  for (const e of events) {
+    const k = typeof e.caller === 'string' && e.caller ? e.caller : '<none>';
+    callers[k] = (callers[k] || 0) + 1;
+  }
+  const callerNames = Object.keys(callers);
+  if (callerNames.length) {
+    const top = callerNames.sort((a, b) => callers[b] - callers[a]).slice(0, 3);
+    observations.push('调用归属：' + top.map((k) => k + '（' + callers[k] + '）').join('、')
+      + (callerNames.length > top.length ? ' 等 ' + callerNames.length + ' 个来源' : '')
+      + '。样本没直接读、却被记录的 API，建议先确认是不是库在读。');
+    if (callers['<none>']) {
+      observations.push('有 ' + callers['<none>'] + ' 个事件没有 caller：这份 trace 由旧版本子进程写入，无法判断是谁读的。');
+    }
+  }
+
   for (const [key, meta] of Object.entries(missing)) {
     // 属性名本身可能带点（location.host.name 之类），只能切第一个点。
     const dot = key.indexOf('.');
     const target = dot === -1 ? key : key.slice(0, dot);
     const property = dot === -1 ? '' : key.slice(dot + 1);
-    observations.push('缺失 ' + key + '：被读取 ' + meta.count + ' 次。');
+    const by = meta.callers && meta.callers.length ? '（由 ' + meta.callers.join('、') + ' 读取）' : '';
+    observations.push('缺失 ' + key + '：被读取 ' + meta.count + ' 次' + by + '。');
     derivations.push('样本依赖 ' + key + '，但当前 ' + summary.env_version + ' 环境未提供。');
     inferences.push(key + ' 是补环境候选。');
     const isMethod = meta.types.some(t => t === 'function_call');
+    // 样本是 .mjs，库与原生（node:、内置 .js）不是。只有库在读的缺失项，
+    // 补上它可能只是让某个顺带经过的库不再抛错，不是样本真的需要这个 API。
+    // 判断留给读者，但依据必须跟着建议一起走。
+    const onlyLib = meta.callers.length > 0 && !meta.callers.some((c) => /\.mjs(@|$)/.test(c));
     recommendations.push({
       target,
       property,
       action: isMethod ? 'add_mock_method' : 'add_mock_property',
       risk: meta.count > 3 ? 'high' : 'low',
       requires_validation: true,
+      callers: meta.callers,
+      only_library_reads: onlyLib,
     });
   }
 
@@ -73,9 +100,11 @@ function groupMissing(events) {
   for (const e of events) {
     if (e.status !== 'missing') continue;
     const key = e.target + '.' + e.property;
-    if (!map[key]) map[key] = { count: 0, types: [] };
+    if (!map[key]) map[key] = { count: 0, types: [], callers: [] };
     map[key].count++;
     if (!map[key].types.includes(e.type)) map[key].types.push(e.type);
+    const who = typeof e.caller === 'string' && e.caller ? e.caller : '<none>';
+    if (!map[key].callers.includes(who)) map[key].callers.push(who);
   }
   return map;
 }

@@ -66,7 +66,9 @@ console.log(TAG + ' sandbox       : ' + sandbox);
 console.log(TAG + ' exit_code     : ' + exit_code);
 console.log(TAG + ' trace dir     : ' + path.relative(ROOT, traceDir));
 
-const { analysis } = await analyze(traceDir);
+// 报告要拿 analyze 回传的 summary：手搓一个字面量（duration_ms 恒 0、
+// 没有 caller 分布）会把「我没统计」渲染成「统计结果是 0」。
+const { summary: analyzedSummary, analysis } = await analyze(traceDir);
 const policy = await loadPolicy(path.join(ROOT, 'config/policy.json'));
 const review = reviewAnalysis(analysis, policy);
 console.log(TAG + ' recommendations: ' + JSON.stringify(review.decisions.map((d) => d.target + '.' + d.property + '=' + d.verdict)));
@@ -74,7 +76,7 @@ console.log(TAG + ' recommendations: ' + JSON.stringify(review.decisions.map((d)
 if (wantReport) {
   const report = await renderReport({
     taskId,
-    summary: { task_id: taskId, env_version: envVersion, status, total_events: events.length, duration_ms: 0, truncated: false },
+    summary: analyzedSummary,
     analysis,
     outDir: path.join(ROOT, 'reports'),
   });

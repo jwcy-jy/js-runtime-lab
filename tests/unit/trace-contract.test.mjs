@@ -16,7 +16,7 @@ import {
   TaskResultSchema,
   summaryProblems,
 } from '../../packages/trace-schema/src/index.mjs';
-import { missingApisFromEvents } from '../../apps/runtime-host/src/index.mjs';
+import { missingApisFromEvents, callerBreakdown } from '../../apps/runtime-host/src/index.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -131,6 +131,37 @@ test('missingApisFromEvents: 同一份 events 两次调用逐字节相等，且�
   assert.deepEqual(missingApisFromEvents(undefined), []);
 });
 
+test('summary schema: callers 必须是真分布，不能是 {} 或半截统计', () => {
+  // {} 看起来像"确认过、没有来源"，比缺字段更糟：缺字段还能被判出来。
+  assert.doesNotThrow(() => TraceSummarySchema.parse(validSummary({ callers: { 'sample.mjs@run': 2 } })));
+  assert.doesNotThrow(() => TraceSummarySchema.parse(validSummary({ callers: {} })));
+  assert.doesNotThrow(() => TraceSummarySchema.parse(validSummary({ callers: undefined })));
+  assert.throws(() => TraceSummarySchema.parse(validSummary({ callers: ['a'] })), /callers must be an object/);
+  assert.throws(() => TraceSummarySchema.parse(validSummary({ callers: { 'a.mjs': '2' } })), /non-negative integer/);
+  assert.throws(() => TraceSummarySchema.parse(validSummary({ callers: { '': 1 } })), /empty key/);
+  // 归属总数比事件数还多，说明两个数不是同一次统计出来的。
+  assert.throws(
+    () => TraceSummarySchema.parse(validSummary({ total_events: 1, callers: { 'a.mjs': 2 } })),
+    /accounts for 2 events but total_events is 1/,
+  );
+});
+
+test('callerBreakdown: 按来源计数，没有 caller 的事件归到 <none> 而不是丢掉', () => {
+  const events = [
+    { target: 'navigator', property: 'userAgent', caller: 'sample.mjs@run' },
+    { target: 'navigator', property: 'userAgent', caller: 'sample.mjs@run' },
+    { target: 'performance', property: 'markResourceTiming', caller: 'undici@lib/web/fetch/index.js' },
+    { target: 'window', property: 'fetch' },
+  ];
+  assert.deepEqual(callerBreakdown(events), {
+    'sample.mjs@run': 2,
+    'undici@lib/web/fetch/index.js': 1,
+    '<none>': 1,
+  });
+  assert.deepEqual(callerBreakdown([]), {});
+  assert.deepEqual(callerBreakdown(undefined), {});
+});
+
 test('端到端：真跑一个样本，summary.json 与 result.json 都过 schema，missing_apis 与 events 一致', async (t) => {
   const { runTask } = await import('../../apps/runtime-host/src/index.mjs');
   const { probeSandbox } = await import('../../apps/runtime-host/src/sandbox/runner.mjs');
@@ -150,6 +181,22 @@ test('端到端：真跑一个样本，summary.json 与 result.json 都过 schem
     // 这是 D2 的实质断言：写进 summary 的那份清单，必须等于从落盘 events 重算的结果。
     assert.deepEqual(summaryOnDisk.missing_apis, missingApisFromEvents(r.events));
     assert.equal(summaryOnDisk.total_events, r.events.length);
+
+    // D1：每条事件都要能说出是谁读的。没有归属的 trace 只能靠猜，
+    // v1.4.1 把 undici 读的 markResourceTiming 当成样本依赖就是猜错的结果。
+    assert.equal(typeof summaryOnDisk.callers, 'object');
+    assert.deepEqual(summaryOnDisk.callers, callerBreakdown(r.events));
+    for (const e of r.events) {
+      assert.equal(typeof e.caller, 'string');
+      assert.ok(e.caller.length > 0, 'event ' + e.event_id + ' has an empty caller');
+    }
+    // 样本自己的读必须归到样本文件，不能全算在垫片头上。
+    const sampleReads = r.events.filter((e) => e.target === 'navigator' && e.property === 'userAgent');
+    assert.ok(sampleReads.length >= 1);
+    assert.ok(
+      sampleReads.every((e) => e.caller.startsWith('read-navigator.mjs')),
+      'sample reads attributed to: ' + sampleReads.map((e) => e.caller).join(', '),
+    );
   } finally {
     await rm(traceDir, { recursive: true, force: true });
   }

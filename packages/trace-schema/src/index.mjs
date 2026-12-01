@@ -20,6 +20,9 @@ export const TraceEventSchema = {
     if (typeof e.property !== 'string') fail('property must be string');
     if (!EVENT_TYPES.includes(e.type)) fail('bad event type: ' + e.type);
     if (!STATUS.includes(e.status)) fail('bad status: ' + e.status);
+    // caller 缺失时不许沉默：一条没有归属的事件，读 trace 的人和没有它时一样只能猜。
+    // 允许写成 'unattributed'，那是观测方明确表态"这一条认不出调用方"，与"忘了带"是两件事。
+    if (typeof e.caller !== 'string' || e.caller.length === 0) fail('caller must be a non-empty string');
     return e;
   },
 };
@@ -59,6 +62,22 @@ export const TraceSummarySchema = {
     // 因此那一条在分析器里与 events 对账（见 apps/trace-analyzer/src/index.mjs）。
     if (!isUnique(s.missing_apis)) fail('summary.missing_apis must not contain duplicates');
     if (s.sandbox !== undefined && s.sandbox !== null && !isStr(s.sandbox)) fail('summary.sandbox must be a string');
+    // callers 是 { '文件@函数': 次数 }。存在时必须是真分布：这份映射用来判断
+    // 「这条结论是样本读出来的还是库读出来的」，写成 {} 比没有更糟 —— 它看起来像
+    // 已经确认过、没有任何来源。
+    if (s.callers !== undefined && s.callers !== null) {
+      if (typeof s.callers !== 'object' || Array.isArray(s.callers)) fail('summary.callers must be an object');
+      for (const [k, v] of Object.entries(s.callers)) {
+        if (!k) fail('summary.callers has an empty key');
+        if (!isCount(v)) fail('summary.callers[' + k + '] must be a non-negative integer');
+      }
+      const attributed = Object.values(s.callers).reduce((a, b) => a + b, 0);
+      // 事件可能不进 events 文件（超限 / 截断），所以只允许「归属数不超过事件数」。
+      // 反过来说明这两个数不是同一次统计出来的。
+      if (isCount(s.total_events) && attributed > s.total_events) {
+        fail('summary.callers accounts for ' + attributed + ' events but total_events is ' + s.total_events);
+      }
+    }
     return s;
   },
 };

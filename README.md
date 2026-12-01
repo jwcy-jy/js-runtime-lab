@@ -23,7 +23,12 @@ but to produce an audit trail that says *why* each shim is needed and *who* appr
 4. **Analyze** — missing APIs are clustered into `add_mock_property` / `add_mock_method` suggestions.
 5. **Review** — the policy engine decides which suggestions may land. System commands, arbitrary file
    reads, and network egress are denied by default.
-6. **Report** — a Markdown report is written with the full event, summary, and result set.
+6. **Report** — a Markdown report is written with the full event, summary, and result set. It opens
+   with the isolation state (`sandbox`, `job_assigned`, `oversize_events`), because "status: completed"
+   and "completed inside a Job Object" are different claims and only one of them is a safety statement.
+   It closes with an enforcement table that marks every action `enforced-by <layer>` or
+   `declared-only` — the `deny` list in `config/policy.json` is the second kind, and a report that
+   rendered it as enforcement would be lying about where the boundary is.
 
 ## Requirements
 
@@ -58,7 +63,7 @@ $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ## Quick start
 
 ```bash
-# unit tests (168 specs across 21 files)
+# unit tests (176 specs across 22 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed

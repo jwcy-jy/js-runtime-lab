@@ -15,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfigFile, runTask } from '../apps/runtime-host/src/index.mjs';
 import { analyze } from '../apps/trace-analyzer/src/index.mjs';
-import { loadPolicy, reviewAnalysis } from '../packages/policy-engine/src/index.mjs';
+import { loadPolicy, reviewOutcome } from '../packages/policy-engine/src/index.mjs';
 import { renderReport } from '../apps/report-engine/src/index.mjs';
 import { decide } from '../apps/task-router/src/index.mjs';
 
@@ -70,7 +70,7 @@ console.log(TAG + ' trace dir     : ' + path.relative(ROOT, traceDir));
 // 没有 caller 分布）会把「我没统计」渲染成「统计结果是 0」。
 const { summary: analyzedSummary, analysis } = await analyze(traceDir);
 const policy = await loadPolicy(path.join(ROOT, 'config/policy.json'));
-const review = reviewAnalysis(analysis, policy);
+const review = reviewOutcome(analysis, policy);
 console.log(TAG + ' recommendations: ' + JSON.stringify(review.decisions.map((d) => d.target + '.' + d.property + '=' + d.verdict)));
 
 if (wantReport) {
@@ -78,6 +78,7 @@ if (wantReport) {
     taskId,
     summary: analyzedSummary,
     analysis,
+    review,
     outDir: path.join(ROOT, 'reports'),
   });
   console.log(TAG + ' report        : ' + report);

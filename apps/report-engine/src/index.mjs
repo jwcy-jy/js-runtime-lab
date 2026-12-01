@@ -1,8 +1,33 @@
 // Report Engine：把 summary.json + analysis 渲染成 Markdown 报告，落盘到 reports/。
 
 import { writeFile, mkdir } from 'node:fs/promises';
+import { enforcementFor, enforcementLabel } from '../../../packages/policy-engine/src/enforcement.mjs';
 
-export async function renderReport({ taskId, summary, analysis, outDir }) {
+// summary 里这三个字段决定「这份报告描述的到底是不是一次受控执行」。
+// runtime-host 一直在写它们（index.mjs:311-318），trace-schema 一直在校验它们，
+// 但报告从来没渲染过 —— 于是读者只能默认「跑过了 = 在沙箱里跑过了」。
+function renderSandbox(summary, L) {
+  const sandbox = summary.sandbox;
+  if (sandbox === undefined || sandbox === null) {
+    L.push('- 沙箱：_未记录_（这份 summary 来自不写该字段的旧版本）');
+  } else if (sandbox === 'unavailable') {
+    L.push('- 沙箱：**unavailable** —— 本次运行没有 Job Object 边界，不是「在沙箱里跑过」');
+  } else {
+    L.push('- 沙箱：' + sandbox);
+  }
+  const assigned = summary.job_assigned;
+  if (assigned === true) L.push('- Job Object：已挂上（进程树随句柄关闭一起死）');
+  else if (assigned === false) L.push('- Job Object：⚠ 未挂上 —— 子进程不受 ActiveProcessLimit / KILL_ON_JOB_CLOSE 约束');
+  else L.push('- Job Object：_未记录_');
+  const over = summary.oversize_events;
+  if (typeof over === 'number') {
+    L.push('- 超限事件：' + over + ' 个' + (over > 0 ? '（单事件超过字节上限，已在子进程换成标记行，不是丢失）' : ''));
+  } else {
+    L.push('- 超限事件：_未统计_');
+  }
+}
+
+export async function renderReport({ taskId, summary, analysis, outDir, review }) {
   await mkdir(outDir, { recursive: true });
   const L = [];
   L.push('# 补环境分析报告：' + taskId);
@@ -13,6 +38,7 @@ export async function renderReport({ taskId, summary, analysis, outDir }) {
   L.push('- 事件数：' + summary.total_events);
   L.push('- 耗时：' + summary.duration_ms + ' ms');
   L.push('- 截断：' + (summary.truncated ? '是' : '否'));
+  renderSandbox(summary, L);
   // 报告的第一屏就要能看出"这份数据自己合规吗"。缺字段的 summary 照样渲染，
   // 但必须自己说出来 —— 否则读者会把空白当成"没有缺失"。
   if (summary.contract_ok === false) {
@@ -51,6 +77,50 @@ export async function renderReport({ taskId, summary, analysis, outDir }) {
       + (r.callers && r.callers.length ? '｜读取方：' + r.callers.join('、') : '')
       + (r.only_library_reads ? '｜只有库在读，先确认样本是否真需要' : ''));
   }
+  // A5：每条动作后面必须写清谁在拦。以前 `deny` 只活在 README 的散文里，
+  // 报告读者没有理由知道它没有执行者。表与 README 读同一份 ENFORCEMENT，措辞不会漂。
+  L.push('');
+  L.push('## 执行归属（enforced-by / declared-only）');
+  L.push('');
+  if (!review) {
+    L.push('_本报告没有做策略裁决（调用方未传 review）。没有裁决不等于放行，也不等于拒绝。_');
+  } else {
+    L.push('- 策略文件：' + (review.policy_loaded ? '已加载' : '**未加载**（读不到策略不等于没有策略，全部按 deny 处理）'));
+    L.push('- 放行 / 拒绝：' + review.allowed + ' / ' + review.denied);
+    L.push('- 已应用：否（这个包里 `applied` 恒为 false —— 它只裁决，不落地）');
+    if (review.notice) L.push('- 提示：' + review.notice);
+  }
+  L.push('');
+  L.push('| 动作 | 裁决 | 谁在拦 |');
+  L.push('| --- | --- | --- |');
+  const decisions = (review && review.decisions) || [];
+  const byAction = new Map();
+  for (const d of decisions) if (!byAction.has(d.action)) byAction.set(d.action, d.verdict);
+  for (const r of analysis.recommendations) {
+    if (byAction.has(r.action)) continue;
+    byAction.set(r.action, '未裁决');
+  }
+  if (!byAction.size) L.push('| _无建议_ | — | — |');
+  for (const [action, verdict] of byAction) {
+    const e = enforcementFor(action);
+    const label = enforcementLabel(action);
+    L.push('| `' + action + '` | ' + verdict + ' | ' + label + (e.where ? '（`' + e.where + '`）' : '') + ' |');
+  }
+  // 策略里声明过的动作单独一张表：读者最常见的误解是「allow / deny 有人按它执行」，
+  // 而实际上 deny 只是审计口径。两张表都在，才看得清哪一条真有执行者。
+  const declared = (review && review.declared) || null;
+  if (declared && (declared.allow.length || declared.deny.length)) {
+    L.push('');
+    L.push('### 策略里声明过的动作');
+    L.push('');
+    L.push('| 动作 | 策略声明 | 谁在拦 |');
+    L.push('| --- | --- | --- |');
+    for (const a of declared.allow) L.push('| `' + a + '` | allow | ' + enforcementLabel(a) + ' |');
+    for (const a of declared.deny) L.push('| `' + a + '` | deny | ' + enforcementLabel(a) + ' |');
+  }
+  L.push('');
+  L.push('`enforced-by` = 真有一处在拦；`declared-only` = 只有名字，没有执行者。'
+    + '补环境动作全部是 declared-only：没有东西会自动改白名单，改白名单要走人。');
   const net = summary.net;
   if (net && net.mode && net.mode !== 'off') {
     L.push('');

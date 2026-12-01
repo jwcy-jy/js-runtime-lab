@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfigFile, runTask } from '../apps/runtime-host/src/index.mjs';
 import { analyze } from '../apps/trace-analyzer/src/index.mjs';
-import { loadPolicy, reviewAnalysis } from '../packages/policy-engine/src/index.mjs';
+import { loadPolicy, reviewOutcome } from '../packages/policy-engine/src/index.mjs';
 import { renderReport } from '../apps/report-engine/src/index.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -154,11 +154,12 @@ if (resultEvent) console.log(TAG + ' sample exception: ' + ((resultEvent.details
 
 const { analysis } = await analyze(traceDir);
 const policy = await loadPolicy(path.join(ROOT, 'config/policy.json'));
-const review = reviewAnalysis(analysis, policy);
+const review = reviewOutcome(analysis, policy);
 const report = await renderReport({
   taskId,
   summary: Object.assign({}, summary, { env_version: 'v2' }),
   analysis,
+  review,
   outDir: path.join(ROOT, 'reports'),
 });
 

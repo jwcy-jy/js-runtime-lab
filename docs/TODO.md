@@ -1,6 +1,6 @@
 # 待办与基线
 
-最后更新：2026-12-01 · 基线 `bd1bc68` + 脱敏（未发布）· 单元测试 **168 pass / 0 fail**（21 文件）
+最后更新：2026-12-01 · 基线 `23ef8e8` + B3/A5 报告侧（未发布）· 单元测试 **168 pass / 0 fail**（21 文件）
 
 这份清单取代 `docs/IMPROVEMENT-PLAN-SANDBOX-EXCLUDED.md`（2026-11-10 的实测快照）。
 那份文档被 `.gitignore:51` 当作内部工作笔记忽略，**不在仓库里**，只在本机保留取证；
@@ -15,6 +15,7 @@
 
 | 编号 | 修了什么 | 落在哪 |
 |---|---|---|
+| B3 · A5（报告侧） | 报告首次渲染 `summary.sandbox` / `job_assigned` / `oversize_events`（缺失写 `_未记录_`，不写 `false`），并新增「执行归属」表：每条动作标 `enforced-by <层>` 或 `declared-only`。表由 `packages/policy-engine/src/enforcement.mjs` 的 `ENFORCEMENT` 驱动，与 README 那段散文读同一份数据，措辞不会漂。三个 deny 项指向 child broker `spawn.mode` / permission model read allow-list / `net.mode`+net observer；四个补环境动作是 `declared-only`；未知动作也按 `declared-only`（未知不该被读成安全）。新增 `tests/unit/report-render.test.mjs` 8 条 —— 在此之前 `tests/` 里 grep `renderReport` 是**零命中**，报告格式从来没被测过 | `apps/report-engine/src/index.mjs` · `packages/policy-engine/src/enforcement.mjs` · 三个 scripts · 本轮 |
 | 脱敏 | 全库扫描四类（凭证 / 隐私 / 本机路径 / 内网拓扑）：真命中 5 处，全在 `tests/manual/p0/p01-standalone.sh`（钉死的 node 路径 + 仓库根）与 `docs/design-v2.0.0-isolation.md`（账户名、两个 node 路径、一个 AppContainer SID）。改为脚本自解析 + `<user>` / `<node-22>` / `<node-26>` / `<appcontainer-sid>` 占位；`.gitignore` 补 `*.jks` `id_rsa*` `.ssh/`。判定不动的：`C:/Windows*` 与 `C:/Users/Public`（探测目标）、`S-1-16-8192`/`S-1-16-4096`（公开常量）、`Bearer value-123`（合成串）、`tools/dsh-rea-mcp-lite/...`（另一工具的项目名，属默认值） | `tests/manual/p0/p01-standalone.sh` · `docs/design-v2.0.0-isolation.md` · `.gitignore` · 本轮 |
 | A2 | 白名单里有、但 `defaultValueFor()` 没有默认值的属性，原本 emit `observed`，现在 emit `missing`；重复读不会把 missing 洗成 observed | `packages/proxy-observer/src/index.mjs` · 891dad8 |
 | A1 | `redact()` 转义 key、只打码值、空 key 表原样返回。原实现在 key 带元字符时抛 SyntaxError，在 key 表为空时因正则 `()` 恒真把整串变 `[REDACTED]` | `packages/trace-schema/src/index.mjs` · 891dad8 |
@@ -54,7 +55,9 @@
 （`job-object` / `permission-model` / `child-broker` / `net-observer`），
 执行者为空时标注 `declared-only`。**报告不能把声明当执行** —— 这与
 kitsune 那条「标记跨层不一致」的判据是同一件事。
-剩余工作：让 README 的 policy 段说清这一点（已在本轮补），报告侧逐项标注留作下一步。
+剩余工作已清零：README 的 policy 段（79e14ce）与报告侧逐项标注（本轮）都做了。
+报告里的表由 `packages/policy-engine/src/enforcement.mjs` 的 `ENFORCEMENT` 驱动，
+README 那段读的是同一份事实 —— 散文与报告不再各说一套。
 
 ---
 
@@ -89,10 +92,7 @@ _（B1 与 B2 已于本轮修掉，见「已修」表。B1 的实质不是数字
 写成了「查过」：`available` 现在没探活时是 `null`。B2 选了删——这个仓库本来就没有常驻服务，
 一个按样本起进程的运行时不该声明端口。SKILL.md 里那句 `npm run runtime:serve` 也一并改了。）_
 
-**B3 · 报告仍然不渲染隔离状态与截断计数。**
-本轮修掉了「手搓 summary」（`duration_ms` 写死 0 那条），并加了契约告警；
-但 `summary.sandbox` / `job_assigned` / `oversize_events` 仍未进报告。
-读者看到「状态：completed」，看不到「哪个沙箱、有没有被截断、丢了几条超限事件」。
+**B3 · 报告仍然不渲染隔离状态与截断计数。** —— _已修完，见「已修」表。_
 
 **B7 · 三个样本稳定失败，且是设计使然 —— 但没有一处文档说明。**
 
@@ -122,10 +122,12 @@ _（B1 与 B2 已于本轮修掉，见「已修」表。B1 的实质不是数字
 
 ## 排期建议
 
-1. **B3 剩下的三格 + A5 的报告侧标注**（`enforced-by` / `declared-only`）一起做，同属「报告要能自证」。
-   B5 的出口已接上，剩下这半条与 A5 是同一件事的两种说法，合在一起做省一轮。
-2. **B7 的说明**：三个样本的预期拒绝要在 `run-one` 输出里能与真失败区分（现在长得一样）。
-3. **C1 一行补上**，顺手。
+1. **B7 的说明**：三个样本的预期拒绝要在 `run-one` 输出里能与真失败区分（现在长得一样）。
+   动手前先定口径：谁防止把真失败标成「预期失败」？这个判据没定清就动手，等于给自己留一个
+   可以掩盖问题的后门，所以单独一轮，不与格式类改动混在一起。
+2. **C1 一行补上**（`apps/report-engine` 缺 `package.json`）。会把它第一次带进 npm workspaces，
+   `npm ls` / `install` 两条路径都要独立验证，不顺手带。
+3. **C3 剩余**：`sandbox/runner`、`mcp-server`、三个 adapter 仍无测试。
 4. **v3.0.0 isolate-low 冻结**（见上「已评估、不做」）。它只买到写隔离，
    优先级低于「现有结论对不对」。
 
@@ -136,4 +138,5 @@ _（B1 与 B2 已于本轮修掉，见「已修」表。B1 的实质不是数字
 每条都附了文件与行号。行号会随重构漂移，检索关键词比行号可靠：
 `policy.deny`、`'66 (gateway)'`、`createServer`、`missingApisFromEvents`、
 `summaryProblems`、`markResourceTiming`、`contract_ok`、`callerBreakdown`、`captureCaller`、
-`reviewOutcome`、`policy_loaded`、`applied`。
+`reviewOutcome`、`policy_loaded`、`applied`、`ENFORCEMENT`、`enforcementFor`、`enforcementLabel`、
+`declared`、`renderSandbox`。

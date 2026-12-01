@@ -93,11 +93,12 @@ test('许可审查：manifest 依赖外部包就失败，而 workspace: 依赖�
 });
 
 test('许可审查：非 MIT 的许可头就失败（Apache 与 GPL 各一条）', async () => {
-  for (const header of [
-    '// SPDX-License-Identifier: Apache-2.0\n',
-    '/*\n * Licensed under the GNU General Public License v3.\n */\n',
-    '// Copyright (c) 2019 Someone Else\n',
-  ]) {
+  // 这些头必须拼出来，不能写成字面量：本文件自己在被扫描的树里，
+  // 一个真实的 SPDX 头会让护栏在这条测试上先失败一次。
+  const SPDX = ['// SPDX', '-License-Identifier: ', 'Apache', '-2.0\n'].join('');
+  const GPL = ['/*\n * Licensed under the GNU ', 'General Public License v3.\n */\n'].join('');
+  const COPY = ['// Copyright ', '(c) 2019 Someone ', 'Else\n'].join('');
+  for (const header of [SPDX, GPL, COPY]) {
     const dir = await tree(Object.assign({}, CLEAN, { 'src/vendored.mjs': header + 'export default 1;\n' }));
     try {
       const r = await runGuard(dir);

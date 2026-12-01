@@ -40,7 +40,7 @@
 | 12 | Job Object `ActiveProcessLimit=1` | `SPAWN_THROW UNKNOWN` | 宿主自身占满配额，**limit 要减 1 算预算** |
 | 13 | Job Object `ActiveProcessLimit=2` | `SPAWNED_OK` | 预算 1 = limit 2 |
 | 14 | 沙箱内读 `./package.json`（相对 cwd） | `ERR_ACCESS_DENIED`，`process.cwd()` = `%TEMP%\jrl-sbx-<pid>-<ts>-<rnd>` | 子进程 cwd 是**每次新建的临时目录**，不是仓库根 —— 相对路径读不到仓库文件属设计使然，不是 bug |
-| 14b | 沙箱内读 `D:/deepseek-harness/js-runtime-lab/package.json`（绝对） | `OK 876`，`README.md` → `OK 20940` | `--allow-fs-read` 白名单对绝对路径正常工作 |
+| 14b | 沙箱内读 `<repo>/package.json`（绝对） | `OK 876`，`README.md` → `OK 20940` | `--allow-fs-read` 白名单对绝对路径正常工作 |
 | 15 | preload + `--import` 注入 hook，再跑子进程 | `NET_BLOCKED` / `HTTP_BLOCKED` 生效 | 监督式 spawn 技术可行 |
 | 16 | 不注 preload 的子进程 | `CHILD_NET ECONNREFUSED`（拿到原始 connect） | 不注入 = 完全没有边界 |
 
@@ -331,9 +331,9 @@ CI 门槛：Node 22/24 × Ubuntu/Windows 四 job 全绿后才动 tag。
 
 ```
 OS        Microsoft Windows 11 家庭版 中文版  10.0.26100
-User      ZhuanZ（无密码）   IsInRole(Administrator)=False
+User      <user>（非管理员 / 无密码账户）   IsInRole(Administrator)=False
 Integrity Mandatory Label\Medium Mandatory Level  S-1-16-8192
-Node      v22.22.2（C:/workbuddy_env/binaries/node/versions/22.22.2-6/node.exe）
+Node      v22.22.2（<node-22>/node.exe）
 whoami /priv 只有 5 项：
   SeShutdownPrivilege / SeChangeNotifyPrivilege(Enabled) / SeUndockPrivilege
   / SeIncreaseWorkingSetPrivilege / SeTimeZonePrivilege
@@ -377,7 +377,7 @@ whoami /priv 只有 5 项：
 
 ### 9.4 AppContainer 的实际能力面（v3.1.0 的落点）
 
-`CreateAppContainerProfile` hr=0，SID 形如 `S-1-15-2-2740477946-...`；授权用 `icacls ... /grant *SID:(OI)(CI)M` 有效。
+`CreateAppContainerProfile` hr=0，SID 形如 `S-1-15-2-<appcontainer-sid>`；授权用 `icacls ... /grant *SID:(OI)(CI)M` 有效。
 
 | 探测（`cmd.exe` 作载体） | 结果 |
 | --- | --- |
@@ -409,7 +409,7 @@ Error: EPERM: operation not permitted, lstat 'D:\'
 ### 9.6 低 IL 档的实现约束（写进 v3.0.0 的实现清单）
 
 1. **降标签必须带单引号并断言返回值。** `icacls $p /setintegritylevel (OI)(CI)L` 在 PowerShell 里会把 `(OI)` 当命令解析，报 `The term 'OI' is not recognized`，**但脚本继续往下跑** —— 静默变成「以为降了其实没降」。必须写 `icacls $p /setintegritylevel '(OI)(CI)L'` 并检查输出里没有 `Failed processing`。
-2. **能否跑 Node 取决于 node 可执行文件所在路径的 ACL。** 同一台机上 `D:/hermes-runtime/node-26.12.1-win32-x64/node.exe` 在低 IL 下 `Access is denied`（RC=5），而 `C:/workbuddy_env/.../22.22.2-6/node.exe` 正常输出 `v22.22.2`。实现里不能假设「低 IL 下 node 一定能跑」，要探测后再决定是否降级。
+2. **能否跑 Node 取决于 node 可执行文件所在路径的 ACL。** 同一台机上 `<node-26>/node.exe` 在低 IL 下 `Access is denied`（RC=5），而 `<node-22>/node.exe` 正常输出 `v22.22.2`。实现里不能假设「低 IL 下 node 一定能跑」，要探测后再决定是否降级。
 3. **`CreateRestrictedToken` 不要传 `SID_AND_ATTRIBUTES[]` 数组。** 数组 marshal 会报 `err=534`（`Arithmetic result exceeded 32 bits`），flags-only 形态完全正常。之前那条「API 不可用」的判断是 marshal 问题，不是能力问题。
 
 ### 9.7 v3.0.0 的边界口径（据此收敛）

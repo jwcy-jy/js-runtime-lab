@@ -56,7 +56,7 @@ $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ## Quick start
 
 ```bash
-# unit tests (134 specs across 16 files)
+# unit tests (136 specs across 16 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
@@ -312,12 +312,15 @@ one of `net.sensitiveKeys` is stored as `[REDACTED]`; a body containing one of t
 `net.passthrough: true` makes the hook call the real `fetch` instead of answering synthetically, so
 you can see what a sample actually sends. Two things are worth knowing before you turn it on.
 
-First, the environment shim replaces `globalThis.performance` with a whitelisted `Proxy`. Node's
-`undici` calls `performance.markResourceTiming()` when a response body finishes, and the shim has no
-such method — a real `fetch` dies with `TypeError: markResourceTiming is not a function`. The
-net-observer therefore restores the native `performance` object for the duration of a passthrough
-run. The trade-off is that `performance.*` reads are no longer traced in that run; the synthetic
-path never touches `undici`, so it keeps the full trace.
+First, `performance` has a real object behind the shim. The shim answers allow-listed members from
+a fake and returns `undefined` for everything else; Node's `undici` calls
+`performance.markResourceTiming()` when a response body finishes, which used to land on that
+`undefined` and die with `TypeError: markResourceTiming is not a function` — thrown from inside
+`undici`, so it read as the sample's bug. Two layers now handle it: the observer forwards any member
+the native `performance` actually has (recorded as `hint: 'native passthrough'`, so the trace still
+shows the read), and `net-observer` additionally restores the whole native object for the duration
+of a passthrough run. In that run `performance.*` reads are no longer traced, because the shim is
+swapped out entirely; the synthetic path keeps the full trace.
 
 Second, passthrough needs a reachable target. The demo sample points at `api.example.com` and
 `collector.example.net`, which do not resolve; on a network whose resolver waits out the full

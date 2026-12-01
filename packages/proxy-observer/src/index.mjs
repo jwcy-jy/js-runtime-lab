@@ -3,6 +3,13 @@
 
 import { getEnvironment, defaultValueFor } from "../../env-core/src/index.mjs";
 
+// performance 是个例外：它背后有一个真实实现，而 undici 在响应结束时一定会调
+// performance.markResourceTiming()。用纯假对象顶替它，任何真 fetch 都会崩在
+// TypeError: markResourceTiming is not a function —— 崩在 undici 内部，看起来像
+// 样本的问题。所以 performance 节点包在原生对象外层：白名单成员照旧记录，
+// 白名单外的成员转发给原生实现。
+const NATIVE_PERFORMANCE = (typeof globalThis !== 'undefined' && globalThis.performance) || null;
+
 export function createObserver(opts) {
   const {
     envVersion = 'v2',
@@ -44,12 +51,23 @@ export function createObserver(opts) {
   // 构建一个对象节点（目标名 + 白名单属性）。
   function buildNode(target) {
     const props = env.props[target] || [];
+    const backing = target === 'performance' ? NATIVE_PERFORMANCE : null;
     const holder = {};
     const node = new Proxy(holder, {
       get(t, property, receiver) {
         if (typeof property !== 'string') return Reflect.get(t, property, receiver);
         if (property === 'toString' || property === Symbol.toStringTag) {
           return () => '[object ' + target + ']';
+        }
+        // 有原生实现可转发时先走它：记录照旧，返回值是真的。
+        // 只在真的存在这个成员时才转发 —— 否则「白名单外一律 missing」的语义就没了。
+        if (backing && !(property in t) && property in backing) {
+          const native = backing[property];
+          emit(target, property, 'property_read', 'observed', {
+            value: typeof native === 'function' ? 'fn()' : native,
+            hint: 'native passthrough',
+          });
+          return typeof native === 'function' ? native.bind(backing) : native;
         }
         if (!knownProp(target, property)) {
           emit(target, property, 'property_read', 'missing', { hint: 'not in env whitelist' });

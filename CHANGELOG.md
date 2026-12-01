@@ -27,6 +27,13 @@ All notable changes to this project are documented here. The format follows
 - **The analyzer survives a summary with no `missing_apis`, and splits only the first dot.** A
   missing field used to throw; a property named `location.host.name` was split into three parts and
   lost its target. Both now degrade to something readable.
+- **The environment shim forwards `performance` members it does not fake.** The shim replaced
+  `globalThis.performance` with an allow-list `Proxy`, but the real object sits underneath it and
+  `undici` calls `performance.markResourceTiming()` when a response ends. That call landed on a
+  property outside the allow-list, returned `undefined`, and threw `TypeError: markResourceTiming is
+  not a function` from inside `node:internal/deps/undici` — which reads as the sample's own bug, not
+  the shim's. Members the native object really has are now forwarded and recorded with
+  `hint: 'native passthrough'`; members it does not have stay `missing`.
 
 ### Changed
 

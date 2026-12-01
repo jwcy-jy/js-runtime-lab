@@ -44,3 +44,25 @@ test('observer: 读两次不会把 missing 变成 observed', () => {
   assert.equal(hits.length, 2);
   assert.ok(hits.every((e) => e.status === 'missing'));
 });
+test('observer: performance 上原生存在的方法转发真实现，不返回 undefined', () => {
+  // undici 在响应结束时会调 performance.markResourceTiming()。用纯假对象顶替
+  // performance，任何真 fetch 都会崩在 TypeError: markResourceTiming is not a function，
+  // 错误抛在 undici 内部，看起来像样本自己的问题。
+  const { observer, events } = collect('v2');
+  const fn = observer.scope.performance.markResourceTiming;
+  assert.equal(typeof fn, 'function');
+  const ev = events.find((e) => e.target === 'performance' && e.property === 'markResourceTiming');
+  assert.ok(ev, 'forwarding must still be recorded');
+  assert.equal(ev.status, 'observed');
+  assert.equal(ev.details.hint, 'native passthrough');
+});
+
+test('observer: performance 上原生也没有的成员仍是 missing', () => {
+  // 转发按「原生真的有这个成员」判定。原生没有的，仍走白名单外那条 missing，
+  // 否则「白名单外一律 missing」的语义会被转发悄悄吃掉。
+  const { observer, events } = collect('v2');
+  assert.equal(observer.scope.performance.notARealThing, undefined);
+  const ev = events.find((e) => e.property === 'notARealThing');
+  assert.equal(ev.status, 'missing');
+  assert.equal(ev.details.hint, 'not in env whitelist');
+});

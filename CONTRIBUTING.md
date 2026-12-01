@@ -78,16 +78,19 @@ rather than boundary enforcement, will be closed.
    machine. A change touching `probeSandbox()`, a skip condition, or anything under
    `apps/runtime-host/src/sandbox/` should be assumed to break the other platform until a run says
    otherwise.
-3. **Install the local gate.** `npm run hooks:install` points `core.hooksPath` at `.githooks/`,
-   whose `pre-push` runs all three checks before anything reaches `origin/main`. GitHub's branch
-   protection does not help: it is configured with `enforce_admins: false`, so the repository owner
-   pushes straight through it.
-4. **Wait for the run you triggered.** Check the workflow run for the commit you pushed, not the
+3. **Branch, pull request, four green checks, then merge.** `main` requires the four matrix
+   contexts and `enforce_admins` is on, so a direct push is rejected even for the owner. Push a
+   branch, open a PR, wait for all four cells, then merge.
+4. **Install the local gate anyway.** `npm run hooks:install` points `core.hooksPath` at
+   `.githooks/`, whose `pre-push` runs the secret-path guard, the licence guard and every unit test
+   (plus the Job Object demo on Windows) before anything leaves the machine. It saves a round trip;
+   it does not replace the PR run, because the other platform's branch never executes here.
+5. **Wait for the run you triggered.** Check the workflow run for the commit you pushed, not the
    previous one. A fix you have not watched pass is a guess.
-5. **Fix forward; do not rewrite history.** A red commit followed by its fix is an auditable trail.
+6. **Fix forward; do not rewrite history.** A red commit followed by its fix is an auditable trail.
    Rewriting hides which change was actually wrong and breaks the `CHANGELOG.md` compare links that
    point at real commits.
-6. **Tags only on green commits.** A tag is what people pin to.
+7. **Tags only on green commits.** A tag is what people pin to.
 
 Recovery order: read the failing step's log, reproduce the smallest failing case locally, fix the
 cause rather than the assertion, push, then confirm the new run is green before calling it fixed.

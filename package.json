@@ -1,6 +1,6 @@
 {
   "name": "js-runtime-lab",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
   "description": "Policy-checked sandbox for observing and re-hosting obfuscated JavaScript: Node 22 runtime host, proxy observer, trace recorder, REA gateway.",
@@ -18,7 +18,6 @@
     "run:one": "node scripts/run-one.mjs",
     "net:observe": "node scripts/net-observe.mjs --mode=observe",
     "net:block": "node scripts/net-observe.mjs --mode=block --allow=example.com",
-    "runtime:serve": "node apps/runtime-host/src/index.mjs",
     "check:gitignore": "node scripts/check-gitignore.mjs",
     "test": "node scripts/check-gitignore.mjs && node --test tests/unit/*.test.mjs"
   },

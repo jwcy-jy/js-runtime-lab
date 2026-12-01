@@ -1,6 +1,6 @@
 # 待办与基线
 
-最后更新：2026-12-01 · 基线 `7e91556` + 裁决进网关（均未发布）· 单元测试 **156 pass / 0 fail**（18 文件）
+最后更新：2026-12-01 · 基线 `f9ccb07` + B1/B2（未发布）· 单元测试 **164 pass / 0 fail**（20 文件）
 
 这份清单取代 `docs/IMPROVEMENT-PLAN-SANDBOX-EXCLUDED.md`（2026-11-10 的实测快照）。
 那份文档被 `.gitignore:51` 当作内部工作笔记忽略，**不在仓库里**，只在本机保留取证；
@@ -25,7 +25,9 @@
 | B3（一部分） | 报告不再手搓 summary：`run-demo.mjs` 原来把 `duration_ms` 写死 0、`truncated` 写死 false，现在用刚写盘并过 schema 的那一份；概览区新增契约告警 | `scripts/run-demo.mjs` · `apps/report-engine/src/index.mjs` · 本轮 |
 | D2 | `missing_apis` 的生成抽成纯函数 `missingApisFromEvents()` 并加断言钉住「同一份 events 两次调用逐字节相等」；schema 拒绝重复项；analyzer 与 events 对账，不一致就写进 observations | `apps/runtime-host/src/index.mjs` · 本轮 |
 | D1 | 每条事件带 `caller`（形如 `文件@函数`，不含路径与行列号）：`emit()` 取栈里第一个不在垫片内的帧，整条栈都在垫片内时记 `shim:<file>`，认不出记 `unattributed`，旧 trace 记 `<none>`。`summary.callers` 存分布，analyzer 与报告都渲染它；只有库在读的缺失项标 `only_library_reads`。另加一次性 `globalThis.preexisting` 快照，用来区分「宿主本来就有的」与「垫片补的」 | `packages/proxy-observer/src/index.mjs` · `apps/runtime-host/src/index.mjs` · 本轮 |
-| C3（一部分） | 新增 5 个测试文件；`trace-contract` 12 条 + `proxy-observer` 9 条 + `policy-review` 6 条。总数 117 → **156**（18 文件） | `tests/unit/` · 837/891dad8/9376e8d/本轮 |
+| C3（一部分） | 新增 7 个测试文件；`trace-contract` 12 条 + `proxy-observer` 9 条 + `policy-review` 6 条 + `mcp-health` 8 条。总数 117 → **164**（20 文件） | `tests/unit/` · 837/891dad8/9376e8d/本轮 |
+| B1 | `health_check` 不再写死 `'66 (gateway)'` 与 `'6.5.0'`：工具数从 `data/tools-model.json` 读（数组长度优先），读不到是 `null`；探活改为显式 `{"probe":true}`；**没探活时 `available` 是 `null` 而不是 `false`** —— 「没查」与「查了不通」是两件事 | `apps/mcp-server/src/health.mjs` · `index.mjs` · 本轮 |
+| B2 | 删掉 `runtime:serve` 脚本、`config/default.json` 的 `port: 8731`、`config-loader` 里的 `JS_RUNTIME_PORT` 与 README 的同类声明；`skills/javascript/js-trace/SKILL.md` 的命令改为 `run-one.mjs`。这个仓库没有常驻服务，就不该留一个端口的描述 | `package.json` · `config/default.json` · `packages/config-loader/src/index.mjs` · 本轮 |
 | B5（一部分） | `policy-engine` 新增 `reviewOutcome()`：每条建议带裁决、`applied` 恒为 false、策略读不到时全判 deny。网关 `invoke_tool run_sample` 不再原样透传 `analysis.recommendations` | `packages/policy-engine/src/index.mjs` · `apps/mcp-server/src/index.mjs` · 本轮 |
 
 `JRL_TRACE_DIR` 不算 C2 的漏项：`child.mjs` 确实不读它，读它的是
@@ -80,16 +82,9 @@ _（本轮已清空。D1 见「已修」表；B5 的出口部分已修 —— �
 
 ## P1 · 会误导使用者
 
-**B1 · `health_check` 硬编码 REA 工具数与版本。**
-`apps/mcp-server/src/index.mjs:121` 写死 `toolCount: '66 (gateway)'` 与
-`version: '6.5.0'`；同一处每次健康检查真跑一次 `list_strings` 探活，实测 3.1–3.4 s。
-工具数的真值在网关自己的 `data/tools-model.json`（207）。健康检查是高频调用，探活应该挪出去。
-
-**B2 · `npm run runtime:serve` 是空壳。**
-`package.json:21` 仍指向 `apps/runtime-host/src/index.mjs`，该文件全文只有 export，
-无 `createServer`、无 `listen`，执行即 exit=0。`config/default.json:9` 的 `port: 8731`
-与 `.env.example` 的 `JS_RUNTIME_PORT` 描述的是一个并不存在的常驻服务。
-要么删脚本与端口声明，要么真写一个 server —— 现状最糟：配置在描述虚构的运行形态。
+_（B1 与 B2 已于本轮修掉，见「已修」表。B1 的实质不是数字写错，而是「没查」被
+写成了「查过」：`available` 现在没探活时是 `null`。B2 选了删——这个仓库本来就没有常驻服务，
+一个按样本起进程的运行时不该声明端口。SKILL.md 里那句 `npm run runtime:serve` 也一并改了。）_
 
 **B3 · 报告仍然不渲染隔离状态与截断计数。**
 本轮修掉了「手搓 summary」（`duration_ms` 写死 0 那条），并加了契约告警；
@@ -124,9 +119,9 @@ _（本轮已清空。D1 见「已修」表；B5 的出口部分已修 —— �
 
 ## 排期建议
 
-1. **B1 + B2 一起做**：都是「配置声明了一个不存在的形态」，一次改完。
-2. **B3 剩下的三格 + A5 的报告侧标注**（`enforced-by` / `declared-only`）一起做，同属「报告要能自证」。
-   B5 的出口这轮已经接上，剩下这半条与 A5 是同一件事的两种说法，合在一起做省一轮。
+1. **B3 剩下的三格 + A5 的报告侧标注**（`enforced-by` / `declared-only`）一起做，同属「报告要能自证」。
+   B5 的出口已接上，剩下这半条与 A5 是同一件事的两种说法，合在一起做省一轮。
+2. **B7 的说明**：三个样本的预期拒绝要在 `run-one` 输出里能与真失败区分（现在长得一样）。
 3. **C1 一行补上**，顺手。
 4. **v3.0.0 isolate-low 冻结**（见上「已评估、不做」）。它只买到写隔离，
    优先级低于「现有结论对不对」。

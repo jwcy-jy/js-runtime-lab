@@ -193,7 +193,8 @@ export function applyEnvOverrides(cfg) {
   cfg.trace = cfg.trace || {};
   cfg.rea = cfg.rea || {};
 
-  cfg.runtime.port = envInt('JS_RUNTIME_PORT', cfg.runtime.port);
+  // 这里没有 runtime.port：仓库里从来就没有常驻服务，读它只会让人以为有。
+  // 曾经的 JS_RUNTIME_PORT 与 config/default.json 的 port 一起删掉了（docs/TODO.md 的 B2）。
   cfg.runtime.maxConcurrency = envInt('JS_RUNTIME_MAX_CONCURRENCY', cfg.runtime.maxConcurrency);
   cfg.runtime.maxRuntimeMs = envInt('JS_RUNTIME_MAX_RUNTIME_MS', cfg.runtime.maxRuntimeMs);
   cfg.runtime.maxMemoryMb = envInt('JS_RUNTIME_MAX_MEMORY_MB', cfg.runtime.maxMemoryMb);

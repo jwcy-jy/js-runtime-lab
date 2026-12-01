@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { pathToFileURL } from 'node:url';
+import { readToolModel, reaStatus } from './health.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../../..');
@@ -103,27 +104,25 @@ async function reaCall(toolName, args) {
 
 // ---- 工具实现 ----
 const TOOLS = [
-  { name:'health_check', description:'平台与 REA 网关健康状态（返回可用性/工具数）', inputSchema:{ type:'object', properties:{}, additionalProperties:false } },
+  { name:'health_check', description:'平台与 REA 网关健康状态（工具数读生成物；probe:true 才真探活）', inputSchema:{ type:'object', properties:{ probe:{ type:'boolean' } }, additionalProperties:false } },
   { name:'list_capabilities', description:'列出当前能力组及启用状态', inputSchema:{ type:'object', properties:{}, additionalProperties:false } },
   { name:'activate_tool_group', description:'启用/停用一个能力组（runtime/analysis/rea/pcap 等）', inputSchema:{ type:'object', properties:{ group:{ type:'string' }, enabled:{ type:'boolean' } }, required:['group','enabled'], additionalProperties:false } },
   { name:'invoke_tool', description:'执行一个操作：run_sample 跑 JS 补环境，或转发 REA 工具（如 list_strings）', inputSchema:{ type:'object', properties:{ tool:{ type:'string' }, arguments:{ type:'object' } }, required:['tool'], additionalProperties:false } },
 ];
 
-async function healthCheck() {
+async function healthCheck(args) {
   const st = loadState();
   const node = await nodeBin();
   const entry = await reaEntry();
-  let rea = { available: false, toolCount: null, serverInfo: null, configured: !!entry };
-  // REA 是可选适配器：未配置时如实上报 available:false，其余能力照常工作。
-  if (entry && node && exists(entry)) {
+  // 探活默认关掉：一次 list_strings 实测 3.1–3.4 s，而健康检查是高频调用。
+  // 工具数从 data/tools-model.json（生成物）读，读不到就是 null —— 不编数字。
+  const wantProbe = !!(args && args.probe);
+  let probe = null;
+  if (wantProbe && entry && node && exists(entry)) {
     try {
       const r = await reaCall('list_strings', { pattern: 'x' });
-      rea.available = !!r.ok;
-      if (r.ok) rea = { available: true, toolCount: '66 (gateway)', serverInfo: { name: 'rea-lite', version: '6.5.0' }, configured: true };
-      else rea.error = String(r.error || 'rea call failed');
-    } catch (err) { rea.error = String(err && err.message); }
-  } else if (!entry) {
-    rea.note = 'REA gateway not resolved; set REA_LITE_PROXY or rea.gatewayEntry to enable.';
+      probe = r.ok ? { ok: true, result: r.result } : { ok: false, error: r.error };
+    } catch (err) { probe = { ok: false, error: String(err && err.message) }; }
   }
   return {
     ok: true,
@@ -131,7 +130,13 @@ async function healthCheck() {
     runtime_node: node && exists(node) ? node : '(missing)',
     config_loaded: exists(CONFIG_FILE),
     groups: st,
-    rea,
+    rea: reaStatus({
+      entry,
+      node,
+      entryExists: entry ? exists(entry) : false,
+      model: readToolModel(ROOT),
+      probe,
+    }),
   };
 }
 
@@ -198,7 +203,7 @@ async function handle(msg) {
     const { name, arguments: args } = msg.params || {};
     try {
       let content;
-      if (name === 'health_check') content = await healthCheck();
+      if (name === 'health_check') content = await healthCheck(args);
       else if (name === 'list_capabilities') {
         const st = loadState();
         content = Object.keys(GROUPS).map((g) => ({ group: g, desc: GROUPS[g], enabled: g === 'rea' || g === 'pcap' ? !!st[g] : (st.enabled || []).includes(g) }));

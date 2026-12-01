@@ -6,7 +6,6 @@
   ],
   "runtime": {
     "node": "",
-    "port": 8731,
     "maxConcurrency": 2,
     "maxRuntimeMs": 3000,
     "maxMemoryMb": 128,

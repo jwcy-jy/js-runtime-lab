@@ -58,7 +58,7 @@ $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ## Quick start
 
 ```bash
-# unit tests (156 specs across 18 files)
+# unit tests (164 specs across 20 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
@@ -120,7 +120,7 @@ Four meta-tools are exposed so a single controlled surface covers both chains:
 
 | Tool | Purpose |
 | --- | --- |
-| `health_check` | Runtime / REA availability and which groups are on |
+| `health_check` | Runtime / REA availability and which groups are on; `{"probe":true}` also runs a real REA call |
 | `list_capabilities` | Enumerate capability groups and their state |
 | `activate_tool_group` | Turn `rea` / `pcap` / others on or off |
 | `invoke_tool` | `run_sample` for the shim chain, or forward to a REA tool |
@@ -134,7 +134,14 @@ is a constant, not a status: this engine decides, it does not modify the environ
 { "tool": "run_sample", "arguments": { "sample": "/abs/path/sample.mjs", "env_version": "v2" } }
 ```
 
-Register it in any MCP client as a stdio server; no HTTP port is opened.
+Register it in any MCP client as a stdio server; no HTTP port is opened, and there is no
+`runtime:serve` script: this repository has no long-running service. A run is a short-lived process spawned per
+sample, so `runtime.port` and `JS_RUNTIME_PORT` were removed rather than left describing a form that does not exist.
+
+`health_check` reports `rea.available: null` when it did not probe. Null means "not checked" — claiming
+`true` would vouch for a call nobody made, and `false` would send someone debugging a fault that is not
+there. `rea.toolCount` comes from the generated `data/tools-model.json` (git-ignored) and stays `null` when
+that file is missing, instead of a hard-coded number that happens to look specific.
 
 ## Configuration
 
@@ -160,7 +167,7 @@ The REA gateway resolves in the same spirit: `rea.gatewayEntry` → `REA_LITE_PR
 `<project>/tools/dsh-rea-mcp-lite/src/proxy.mjs` → `<cwd>/tools/...`. When nothing resolves,
 REA is reported as `available: false` and the rest of the pipeline keeps working.
 
-All of these can be supplied through `.env` instead of the shell. Scalar overrides: `JS_RUNTIME_PORT`, `JS_RUNTIME_MAX_CONCURRENCY`, `JS_RUNTIME_MAX_RUNTIME_MS`,
+All of these can be supplied through `.env` instead of the shell. Scalar overrides: `JS_RUNTIME_MAX_CONCURRENCY`, `JS_RUNTIME_MAX_RUNTIME_MS`,
 `JS_RUNTIME_MAX_MEMORY_MB`, `JS_RUNTIME_MAX_PROCESSES`, `JS_RUNTIME_MAX_TRACE_EVENTS`,
 `JS_RUNTIME_MAX_EVENT_BYTES`, `JS_RUNTIME_MAX_LOG_BYTES`, `JS_RUNTIME_NET_MODE`,
 `JS_RUNTIME_NET_PASSTHROUGH`, `JS_RUNTIME_NET_ALLOW_HOSTS`, `JS_RUNTIME_NET_MAX_REQUESTS`,

@@ -6,6 +6,42 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **An observation is no longer reported as observed when it was never read.** The `Proxy` get trap
+  emitted `status: 'observed'` for any property in the environment allow-list, including the ones
+  `defaultValueFor()` has no value for (`navigator.platform`, `navigator.onLine`, and friends).
+  Those reads now emit `missing`, so `summary.missing_apis` stops under-reporting — an under-reported
+  list means the shim set you build is incomplete, and the sample fails on real hardware instead.
+  A second read of the same property still emits `missing` rather than flipping to `observed`.
+- **`redact()` escapes its keys, and only masks values.** Keys were concatenated straight into a
+  `RegExp`, so `redact('a(b', ['a('])` threw `SyntaxError`; worse, an empty `sensitiveKeys` list
+  produced the pattern `()`, which matches everything and turned every string into `[REDACTED]`
+  — the value and its surrounding context both gone, which is an audit failure rather than a
+  conservative default. The key name and neighbouring text now survive:
+  `token=hunter2; user=bob` → `token=[REDACTED]; user=bob`.
+- **`withRetryLimit()` keeps its attempts per call, and always returns an object.** The counter was
+  captured outside the returned function, so a second call started already out of retries, and the
+  exhausted branch returned `undefined` — the caller then read `.error` off `undefined` and reported
+  a `TypeError` instead of the retry exhaustion it actually hit.
+- **The analyzer survives a summary with no `missing_apis`, and splits only the first dot.** A
+  missing field used to throw; a property named `location.host.name` was split into three parts and
+  lost its target. Both now degrade to something readable.
+
+### Changed
+
+- **The runtime child's readable surface is three paths, not the project root.**
+  `--allow-fs-read` was handed the project root, which also exposes `config/policy.json` — a sample
+  that can read the policy can choose the actions the policy does not deny. The child now reads its
+  own directory, the harness modules it imports (`apps/runtime-host/src/`, `packages/`), and its
+  `traces/<taskId>/` directory. `config/`, `.env*`, `tests/`, `scripts/`, and `reports/` are outside.
+  The same list feeds the broker's `JRL_SPAWN_READ_PATHS`, so a grandchild cannot end up with a wider
+  surface than its parent.
+- **An oversized trace event is counted, not silently discarded.** The child clamps an event over
+  `trace.maxEventBytes` into a marker line; the parent counts the markers and reports
+  `summary.oversize_events` next to `truncated`. Previously both conditions collapsed into the same
+  `truncated: true`, so a trace that shrank was indistinguishable from one that was cut.
+
 ## [1.4.0] - 2026-11-29
 
 ### Added

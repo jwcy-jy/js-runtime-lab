@@ -56,7 +56,7 @@ $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ## Quick start
 
 ```bash
-# unit tests (117 specs across 12 files)
+# unit tests (134 specs across 16 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
@@ -172,7 +172,10 @@ the correct label; leaving `net` out while keeping `tls` still refuses `tls.conn
 the explicit wrapper decides before the socket is built.
 
 Defaults: concurrency 2, timeout 3000 ms, memory 128 MB, 10000 trace events, 4 KB per event,
-10 MB per task. `config/policy.json` allows four mock operations and denies `exec_system_command`,
+10 MB per task. An event over the per-event byte cap is not silently dropped: the child replaces it
+with a marker line, the parent counts those markers, and `summary.json` reports `oversize_events`
+next to `truncated`. A shrinking trace and a truncated one therefore look different.
+`config/policy.json` allows four mock operations and denies `exec_system_command`,
 `read_arbitrary_file`, and `network_egress`; `reviewRequired: true` means nothing is applied un-reviewed.
 
 ### Secrets and `.env`
@@ -497,6 +500,24 @@ child re-checks `process.permission.has('child')` and warns about exactly that. 
 `runtime.allowChildProcess: true` to see a supervised child actually run. That flag stays a blunt
 instrument — the broker decides *which* children are allowed, but Node still only understands
 on or off, so the two must be configured together or nothing starts.
+
+### What the child can actually read
+
+`--permission` alone is not a boundary: `--allow-fs-read=<dir>` opens that whole subtree, and the
+obvious list included the project root. That is the wrong side of the line — `config/policy.json`
+lives there, and a sample that can read the policy can pick the actions you did not deny. The read
+surface is now three entries and nothing else:
+
+| Path | Why it has to be readable |
+|---|---|
+| the sample's own directory | it is the thing being run |
+| `apps/runtime-host/src/` + `packages/` | the bootstrap script and the modules it imports (`proxy-observer` needs `env-core`, `child-broker` needs `net-observer`), which resolve at run time |
+| the task's `traces/<taskId>/` directory | the only writable path, and the child re-reads its own trace on demand |
+
+`config/`, `.env*`, `tests/`, `scripts/`, and `reports/` are outside it. The three entries are built
+once (`HARNESS_READ_PATHS` in `apps/runtime-host/src/index.mjs`) and handed to both the sample child
+and the broker's `JRL_SPAWN_READ_PATHS`, because two lists drifting apart is how a grandchild ends up
+reading what its parent cannot.
 
 `syncBuiltinESMExports()` is called after patching, so `import { spawn } from 'node:child_process'`
 at the top of a sample still reaches the broker. A sample that copies the reference into a local

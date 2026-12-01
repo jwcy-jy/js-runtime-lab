@@ -12,6 +12,9 @@ const SAMPLE = process.env.JRL_SAMPLE;
 const ENV_VERSION = process.env.JRL_ENV_VERSION || 'v2';
 const PROXY_OBSERVER = process.env.JRL_PROXY_OBSERVER;
 const MAX_EVENTS = Number(process.env.JRL_MAX_EVENTS || 10000);
+// 单条事件的字节上限：父进程事后也会丢超限事件，但那时它已经写进 stdout 了，
+// 白占一轮内存与 IO。这里前置钳制，和父进程用的同一个数（trace.maxEventBytes）。
+const MAX_EVENT_BYTES = Number(process.env.JRL_MAX_EVENT_BYTES || 4096);
 // P2 网络观测：默认 observe（记录 + 合成响应，不发真包），绝不默认 block。
 const NET_CONFIG = {
   mode: process.env.JRL_NET_MODE || 'off',
@@ -54,7 +57,21 @@ let broker = null;
 
 function debug(...a) { console.error('[child]', ...a); }
 
-function out(obj) { process.stdout.write(JSON.stringify(obj) + '\n'); }
+function out(obj) {
+  const line = JSON.stringify(obj);
+  // 超限事件不写出去，只留一条可数的丢弃记录：静默丢会让「事件变少」看起来像样本没动。
+  if (line.length > MAX_EVENT_BYTES) {
+    process.stdout.write(JSON.stringify({
+      __oversize__: true,
+      type: obj && obj.type,
+      target: obj && obj.target,
+      property: obj && obj.property,
+      bytes: line.length,
+    }) + '\n');
+    return;
+  }
+  process.stdout.write(line + '\n');
+}
 
 async function main() {
   const started = Date.now();

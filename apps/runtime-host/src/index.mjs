@@ -21,6 +21,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CHILD = path.join(__dirname, 'child.mjs');
 const PROJECT_ROOT = path.resolve(__dirname, '../../..');
 const PROXY_OBSERVER = path.resolve(PROJECT_ROOT, 'packages/proxy-observer/src/index.mjs');
+// 子进程要 import 的 harness 代码面：引导脚本自身、各 packages 模块（observer 依赖
+// env-core，broker 依赖 net-observer，preload 又在 broker 目录里）。这是运行必需的，
+// 不给就是子进程起不来 —— 但项目根其余部分（config/、.env*、tests/、scripts/）不给。
+const HARNESS_READ_PATHS = [
+  path.resolve(__dirname),
+  path.resolve(PROJECT_ROOT, 'packages'),
+];
 
 // 子进程环境变量白名单: 只放行运行必需项，其余一概不传（修 D-01a）
 const ENV_ALLOW = [
@@ -137,14 +144,24 @@ export async function loadConfigFile(file, opts = {}) {
   return loadResolvedConfig(file, { quiet: true, ...opts });
 }
 
-/** 组装 Node 子进程参数: Permission Model 白名单路径（修 D-01）。 */
+/**
+ * 组装 Node 子进程参数: Permission Model 白名单路径（修 D-01）。
+ *
+ * 可读面从「整个项目根」收窄到三处，因为项目根里就放着这个沙箱自己的策略文件
+ * （config/policy.json、config/default.json）：样本能读策略，等于能照着策略挑没被
+ * deny 的动作做。收窄后样本读得到：自己的目录、harness 模块面（运行必需）、trace 目录；
+ * 读不到 config/、.env*、tests/、scripts/、reports/。
+ *
+ * 注意：不要改回 PROJECT_ROOT。改这一行会让 19 个样本的可读面一起变，必须跑完整套
+ * 样本回归，不能只看单测。
+ */
 export function buildChildArgs({ sample, traceDir, cfg }) {
   const rt = (cfg && cfg.runtime) || {};
   const permission = rt.permissionModel !== false;
   const args = [];
   if (permission) {
     args.push('--permission');
-    const readPaths = [PROJECT_ROOT, path.dirname(sample), traceDir];
+    const readPaths = [path.dirname(sample), ...HARNESS_READ_PATHS, traceDir];
     for (const p of readPaths) args.push('--allow-fs-read=' + path.resolve(p));
     args.push('--allow-fs-write=' + path.resolve(traceDir));
     if (rt.allowChildProcess) args.push('--allow-child-process');
@@ -194,7 +211,9 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       // v2.0.0 子进程策略：同样只传策略，读写路径单独给
       ...buildSpawnEnv(spawnCfg),
       JRL_PERMISSION_MODEL: rt.permissionModel === false ? '0' : '1',
-      JRL_SPAWN_READ_PATHS: PROJECT_ROOT,
+      // 孙进程的可读面跟子进程一致：样本目录 + trace 目录 + observer 单文件。
+      // 与 buildChildArgs 用同一份清单，两处漂移会让「子进程读不到、孙进程读得到」。
+      JRL_SPAWN_READ_PATHS: [path.dirname(sample), ...HARNESS_READ_PATHS, path.resolve(traceDir)].join(','),
       JRL_SPAWN_WRITE_PATHS: path.resolve(traceDir),
     });
 
@@ -223,6 +242,7 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
 
     const events = [];
     let truncated = false;
+    let oversizeEvents = 0;
     let final = null;
     for (const line of String(sandboxResult.stdout || '').split(/\r?\n/)) {
       const s = line.trim();
@@ -230,8 +250,12 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       let obj;
       try { obj = JSON.parse(s); } catch (_) { continue; }
       if (obj.__result__) { final = obj; continue; }
+      // 子进程侧已经钳过一轮，这条是它换出来的丢弃记录。计数后跳过：
+      // 既不进 events（超限事件本来就不该出现），也不静默——summary 里要能看到几条。
+      if (obj.__oversize__) { truncated = true; oversizeEvents++; continue; }
       if (events.length >= maxEvents) { truncated = true; continue; }
-      if (JSON.stringify(obj).length > maxEventBytes) { truncated = true; continue; }
+      // 兜底：老版本子进程没有前置钳制，超限事件还是会到这儿。
+      if (JSON.stringify(obj).length > maxEventBytes) { truncated = true; oversizeEvents++; continue; }
       events.push(obj);
     }
 
@@ -258,6 +282,7 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       cancelled: sandboxResult.cancelled,
       total_events: events.length,
       truncated: truncated || (final && final.truncated === true) || false,
+      oversize_events: oversizeEvents,
       missing_apis: Array.from(new Set(events.filter((e) => e.status === 'missing').map((e) => e.target + '.' + e.property))),
       exceptions: events.filter((e) => e.type === 'exception').map((e) => e.details && e.details.message).filter(Boolean),
       sandbox_read_error: sandboxResult.readError || '',

@@ -8,6 +8,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **An expected failure is now a claim that can be wrong, not a label that can be applied.** Three
+  samples (`crash-tree`, `process-tree`, `mem-pressure`) fail on purpose, and until now nothing
+  distinguished them from a sample that broke. `samples/authorized/expectations.json` states, per
+  sample, which mechanism stops it — as predicates over the trace (`spawn_denied >= 1` together with
+  `error_text` naming the refusal; for the memory sample, an allocation failure with
+  `spawn_denied == 0`) — plus a `why` line and a `disconfirmed_by` line naming the observation that
+  would prove the entry wrong. `scripts/run-one.mjs` gains a fourth exit code: **3** when every
+  predicate holds, **1** when a declared failure does not reproduce (each unmet predicate is printed,
+  and the run counts as a real failure) or when a declared sample unexpectedly completes.
+  `scripts/check-expectations.mjs` validates the declarations statically — an entry whose mechanism
+  reads only `status` is rejected, because a sample that fails for a brand new reason has the same
+  status and such an entry would quietly absorb it — and with `--traces` replays each declaration
+  against that sample's newest trace. Both run in `npm test` and in CI.
 - **A licence guard, because "read the source" and "take the source" are one commit apart.** Every
   sandbox mechanism in this project was learned by reading neighbouring projects, and none of their
   code is here — but nothing enforced that. `scripts/check-licenses.mjs` now fails the build when a

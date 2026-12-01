@@ -33,6 +33,10 @@ jobs:
       - name: Verify no third-party code or foreign licence slipped in
         run: node scripts/check-licenses.mjs
 
+      - name: Verify the expected-failure declarations still hold
+        shell: bash
+        run: node scripts/check-expectations.mjs
+
       - name: Unit tests
         shell: bash
         run: node --test tests/unit/*.test.mjs

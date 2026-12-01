@@ -5,10 +5,16 @@
 //   node scripts/run-one.mjs samples/authorized/probe-perm.mjs --env=v1
 //   node scripts/run-one.mjs samples/authorized/net-probe.mjs --report
 //
-// 退出码与 run-demo.mjs 一致（三态）：
+// 退出码（四态）：
 //   0  任务 completed 且策略审核通过
 //   0  沙箱不可用但显式 JLR_ALLOW_DEGRADED=1 —— 降级路径正确，不是跑通
-//   1  其余一切：任务失败 / 超时 / 取消 / 策略审核不通过 / 用法错误
+//   3  失败原因与 samples/authorized/expectations.json 的机制谓词逐条对上 —— 预期拒绝
+//   1  其余一切：任务失败 / 超时 / 取消 / 策略审核不通过
+//   2  用法错误，含 expectations.json 自身不合规（那时谁都没被验证，不能说通过）
+//
+// 为什么单列 3：预期拒绝与真失败在退出码上必须不同，否则"这个样本本来就会失败"
+// 就成了任何红都能塞进去的抽屉。判据不是样本文件名，是 expectations.json 里那组
+// 读 status 以外字段的谓词（见 apps/trace-analyzer/src/expectations.mjs）。
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,6 +24,13 @@ import { analyze } from '../apps/trace-analyzer/src/index.mjs';
 import { loadPolicy, reviewOutcome } from '../packages/policy-engine/src/index.mjs';
 import { renderReport } from '../apps/report-engine/src/index.mjs';
 import { decide } from '../apps/task-router/src/index.mjs';
+import {
+  buildView,
+  evaluate,
+  expectationFor,
+  parseExpectations,
+  validateExpectations,
+} from '../apps/trace-analyzer/src/expectations.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -84,10 +97,53 @@ if (wantReport) {
   console.log(TAG + ' report        : ' + report);
 }
 
+// 预期失败的判据。声明文件缺失时不是"没有预期"，而是"没人在管预期"，
+// 所以这里把缺失也当成不合规，而不是静默按空表继续。
+const expectationsPath = path.join(ROOT, 'samples/authorized/expectations.json');
+let expTable = { samples: {} };
+if (!fs.existsSync(expectationsPath)) {
+  console.error(TAG + ' expectations: missing ' + path.relative(ROOT, expectationsPath));
+  console.error(TAG + ' 没有声明文件就无法区分"预期拒绝"与"真失败"，不会给这个样本下结论。');
+  process.exit(2);
+}
+expTable = parseExpectations(fs.readFileSync(expectationsPath, 'utf8'));
+const expProblems = validateExpectations(expTable);
+if (expProblems.length) {
+  console.error(TAG + ' expectations: ' + expProblems.length + ' problem(s), refusing to judge this run');
+  for (const prob of expProblems) console.error(TAG + '   ' + prob);
+  process.exit(2);
+}
+
+let resultDoc = null;
+try { resultDoc = JSON.parse(fs.readFileSync(path.join(traceDir, 'result.json'), 'utf8')); } catch { resultDoc = null; }
+const view = buildView({ summary: analyzedSummary, result: resultDoc, events });
+const expectation = expectationFor(expTable, sample);
+const verdict = evaluate(expectation, view);
+console.log(TAG + ' expectation   : ' + verdict.outcome + (verdict.declared ? '' : ' (no declaration for this sample)'));
+
 const sandboxUnavailable = sandbox === 'unavailable';
 const allowDegraded = process.env.JLR_ALLOW_DEGRADED === '1';
 const ok = status === 'completed' && review.pass;
 const degraded = !ok && sandboxUnavailable && allowDegraded;
+// 一条声明说这个样本会失败，它却跑通了：那是声明过期，不是好消息。
+const staleDeclaration = verdict.outcome === 'unexpected_pass';
+// 一条声明没能复现：这就是真失败，逐条把没对上的谓词打出来，别让人去猜。
+const disconfirmed = verdict.declared && verdict.outcome === 'unexpected_failure';
+
+if (disconfirmed) {
+  console.error(TAG + ' declared expected failure did NOT reproduce: ' + verdict.why);
+  for (const f of verdict.failures) {
+    console.error(TAG + '   predicate not met: ' + f.path + ' ' + f.op + ' ' + JSON.stringify(f.expected)
+      + ' -- actual ' + JSON.stringify(f.actual) + (f.reason ? ' (' + f.reason + ')' : ''));
+  }
+  console.error(TAG + '   disconfirmed by: ' + verdict.disconfirmed_by);
+  console.error(TAG + '   this counts as a real failure until the declaration is corrected.');
+}
+if (staleDeclaration) {
+  console.error(TAG + ' declared an expected failure, but the task completed: the declaration is stale.');
+  console.error(TAG + '   why declared: ' + verdict.why);
+  console.error(TAG + '   fix samples/authorized/expectations.json -- a passing sample must not stay on the list.');
+}
 
 if (!ok) {
   const reason = sandboxUnavailable
@@ -96,8 +152,15 @@ if (!ok) {
   const detail = sandboxUnavailable
     ? (summary && summary.sandbox_read_error ? summary.sandbox_read_error : 'no sandbox diagnostic')
     : ('status=' + status + ' sandbox=' + sandbox + ' exit_code=' + exit_code);
-  console.error(TAG + ' not green: ' + reason + ' -- ' + String(detail).split(/\r?\n/)[0]);
+  const label = verdict.outcome === 'expected_failure' ? 'expected failure' : 'not green';
+  console.error(TAG + ' ' + label + ': ' + reason + ' -- ' + String(detail).split(/\r?\n/)[0]);
   if (degraded) console.error(TAG + ' JLR_ALLOW_DEGRADED=1: counting this as a pass of the degraded path (not of the sandbox itself).');
 }
 
-process.exit(ok || degraded ? 0 : 1);
+if (verdict.outcome === 'expected_failure') {
+  console.error(TAG + ' mechanism     : ' + verdict.why);
+  console.error(TAG + ' disconfirmed by: ' + verdict.disconfirmed_by);
+  process.exit(3);
+}
+
+process.exit((ok || degraded) && !staleDeclaration ? 0 : 1);

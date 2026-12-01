@@ -49,6 +49,13 @@ Because automated scanners cannot read intent, every sample must satisfy all fou
    actually complete the harmful action, contact real infrastructure, or persist anything.
 4. **No real targets.** No real credentials, no real internal hostnames, no live C2, no personal
    data. Placeholders only.
+5. **An expected failure is declared, not assumed.** A sample that is supposed to *fail* rather than
+   complete needs an entry in [`samples/authorized/expectations.json`](./samples/authorized/expectations.json)
+   saying which mechanism stops it, as predicates over the trace — and `why` plus `disconfirmed_by`
+   in words. The predicates are what makes the difference between "this is expected" and "this broke":
+   `scripts/run-one.mjs` exits 3 only when every predicate holds, and a declaration that reads only
+   `status` is rejected by `scripts/check-expectations.mjs`. Adding a declaration does not exempt a
+   sample from investigation — it narrows the claim to something that can be wrong.
 
 A pull request adding a sample that does real damage, or that exists to demonstrate capability
 rather than boundary enforcement, will be closed.
@@ -59,6 +66,8 @@ rather than boundary enforcement, will be closed.
 - Run the checks locally before opening it:
   ```bash
   node scripts/check-gitignore.mjs
+  node scripts/check-licenses.mjs
+  node scripts/check-expectations.mjs
   node --test tests/unit/*.test.mjs
   node scripts/run-demo.mjs
   ```

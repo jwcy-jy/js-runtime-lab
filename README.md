@@ -63,7 +63,7 @@ $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ## Quick start
 
 ```bash
-# unit tests (176 specs across 22 files)
+# unit tests (188 specs across 23 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
@@ -94,6 +94,24 @@ node scripts/run-demo.mjs
 ```
 
 Suitable for debugging the platform itself and for CI smoke tests.
+
+`scripts/run-one.mjs` runs a single sample and reports four outcomes, because "this sample is
+supposed to fail" and "this sample broke" are not the same news:
+
+| Exit | Meaning |
+|---|---|
+| 0 | The task completed and the policy review passed |
+| 0 | The sandbox was unavailable and `JLR_ALLOW_DEGRADED=1` was set — the degraded path ran correctly, the sandbox did not |
+| 3 | The failure matched the mechanism declared in [`samples/authorized/expectations.json`](./samples/authorized/expectations.json) — an expected refusal |
+| 1 | Everything else: failed, timed out, cancelled, policy review failed, or a declaration that no longer holds |
+| 2 | Usage error, including an `expectations.json` that does not validate |
+
+Exit 3 is not a courtesy label. A declaration is a list of predicates over the trace
+(`spawn_denied >= 1`, `error_text matches /Failed to allocate memory/`, …), and *every* one of them
+must hold. A declaration that reads only `status` is rejected outright, because a sample that fails
+for a brand new reason has exactly the same status — such a declaration would be a drawer to hide
+real failures in. A declared sample that *completes* is reported as a stale declaration and exits 1,
+not 0.
 
 ### 2. Programmatic
 
@@ -596,6 +614,14 @@ The samples under [`samples/authorized/`](./samples/authorized/) are **benign re
 each one attempts a single class of escape and is expected to be *denied*. A passing result is a
 refusal. Every file carries a marker line saying so, and the directory README inventories all of
 them. Contributions and issue expectations are in [CONTRIBUTING.md](./CONTRIBUTING.md).
+
+Three of them are expected to *fail* rather than complete, and that expectation is machine-checked:
+[`samples/authorized/expectations.json`](./samples/authorized/expectations.json) states the mechanism
+(`spawn_denied >= 1` with `error_text` naming the refusal, for the two tree samples; a
+`Failed to allocate memory` error with no spawn denial for the memory one), `scripts/run-one.mjs`
+exits 3 when it holds, and `node scripts/check-expectations.mjs --traces` replays the predicates
+against recorded traces. The list is deliberately hard to keep: a declaration that stops matching
+counts as a failure, and a declared sample that starts passing has to be removed from the list.
 
 ## Disclaimer
 

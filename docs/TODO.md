@@ -1,6 +1,6 @@
 # 待办与基线
 
-最后更新：2026-12-01 · 基线 `23ef8e8` + B3/A5 报告侧（未发布）· 单元测试 **168 pass / 0 fail**（21 文件）
+最后更新：2026-12-01 · 基线 `4484bef` + B7 预期失败声明（未发布）· 单元测试 **188 pass / 0 fail**（23 文件）
 
 这份清单取代 `docs/IMPROVEMENT-PLAN-SANDBOX-EXCLUDED.md`（2026-11-10 的实测快照）。
 那份文档被 `.gitignore:51` 当作内部工作笔记忽略，**不在仓库里**，只在本机保留取证；
@@ -32,6 +32,7 @@
 | B2 | 删掉 `runtime:serve` 脚本、`config/default.json` 的 `port: 8731`、`config-loader` 里的 `JS_RUNTIME_PORT` 与 README 的同类声明；`skills/javascript/js-trace/SKILL.md` 的命令改为 `run-one.mjs`。这个仓库没有常驻服务，就不该留一个端口的描述 | `package.json` · `config/default.json` · `packages/config-loader/src/index.mjs` · 本轮 |
 | CI 红 | `tests/unit/trace-contract.test.mjs:168` 的跳过判据写成 `if (!(await probeSandbox()))`，而 `probeSandbox()` 返回的是 `{available, reason}` —— 对象恒真，于是 ubuntu 两格不跳过、照跑、拿到 0 个事件再断言失败（run 46576892187 / 46578042257）。改为读 `.available` 并把 `reason` 写进 skip 消息 | `tests/unit/trace-contract.test.mjs` · 本轮 |
 | 许可 | 新增 `scripts/check-licenses.mjs`：无 `vendor/` `third_party/`、所有 manifest 只依赖 workspace 包、除 MIT 外不得出现别的许可头。接进 `npm test` 与 CI，紧挨着已有的密钥路径检查 | `scripts/check-licenses.mjs` · `package.json` · `.github/workflows/ci.yml` · 本轮 |
+| B7 | 预期失败从注释变成可判定的机制：`samples/authorized/expectations.json` 每个样本给一组针对 trace 的谓词 + `why` + `disconfirmed_by`；`run-one` 新增第四态退出码 **3**（谓词全中）/ 1（声明没复现，逐条打印未命中的谓词，并明确「在声明被改正前，这算真失败」）/ 1（声明过却跑通了，报 stale declaration）；`scripts/check-expectations.mjs` 静态校验（只读 `status` 的声明直接判错——同状态下换个原因失败会照样命中）并可 `--traces` 用现有 trace 复现。谓词可读字段是白名单（按根字段判），嵌套只允许白名单根下的子路径。实测：crash-tree / process-tree 命中 `spawn_denied>=1` + `byReason.mode_deny>=1` + `error_text` 匹配 `spawn denied: mode_deny`；mem-pressure 命中 `spawn_denied==0` + `error_text` 匹配 `Failed to allocate memory`。**mem-pressure 的 `summary.exceptions` 是空的**（错误只在 result.json 的 `error` 与 stderr 里），所以它的谓词不能用 exceptions | `apps/trace-analyzer/src/expectations.mjs` · `scripts/check-expectations.mjs` · `scripts/run-one.mjs` · `tests/unit/expectations.test.mjs` · 本轮 |
 | B5（一部分） | `policy-engine` 新增 `reviewOutcome()`：每条建议带裁决、`applied` 恒为 false、策略读不到时全判 deny。网关 `invoke_tool run_sample` 不再原样透传 `analysis.recommendations` | `packages/policy-engine/src/index.mjs` · `apps/mcp-server/src/index.mjs` · 本轮 |
 
 `JRL_TRACE_DIR` 不算 C2 的漏项：`child.mjs` 确实不读它，读它的是
@@ -94,7 +95,7 @@ _（B1 与 B2 已于本轮修掉，见「已修」表。B1 的实质不是数字
 
 **B3 · 报告仍然不渲染隔离状态与截断计数。** —— _已修完，见「已修」表。_
 
-**B7 · 三个样本稳定失败，且是设计使然 —— 但没有一处文档说明。**
+**B7 · 三个样本稳定失败，且是设计使然 —— 但没有一处文档说明。** —— _已修完，见「已修」表。判据不是文件名也不是 status，是谓词；另加一条断言防止有人把声明写回只读 status 的形状。_
 
 | 样本 | 状态 | 真实原因 |
 |---|---|---|
@@ -122,13 +123,10 @@ _（B1 与 B2 已于本轮修掉，见「已修」表。B1 的实质不是数字
 
 ## 排期建议
 
-1. **B7 的说明**：三个样本的预期拒绝要在 `run-one` 输出里能与真失败区分（现在长得一样）。
-   动手前先定口径：谁防止把真失败标成「预期失败」？这个判据没定清就动手，等于给自己留一个
-   可以掩盖问题的后门，所以单独一轮，不与格式类改动混在一起。
-2. **C1 一行补上**（`apps/report-engine` 缺 `package.json`）。会把它第一次带进 npm workspaces，
+1. **C1 一行补上**（`apps/report-engine` 缺 `package.json`）。会把它第一次带进 npm workspaces，
    `npm ls` / `install` 两条路径都要独立验证，不顺手带。
-3. **C3 剩余**：`sandbox/runner`、`mcp-server`、三个 adapter 仍无测试。
-4. **v3.0.0 isolate-low 冻结**（见上「已评估、不做」）。它只买到写隔离，
+2. **C3 剩余**：`sandbox/runner`、`mcp-server` 主循环、三个 adapter 仍无测试。
+3. **v3.0.0 isolate-low 冻结**（见上「已评估、不做」）。它只买到写隔离，
    优先级低于「现有结论对不对」。
 
 ---
@@ -139,4 +137,5 @@ _（B1 与 B2 已于本轮修掉，见「已修」表。B1 的实质不是数字
 `policy.deny`、`'66 (gateway)'`、`createServer`、`missingApisFromEvents`、
 `summaryProblems`、`markResourceTiming`、`contract_ok`、`callerBreakdown`、`captureCaller`、
 `reviewOutcome`、`policy_loaded`、`applied`、`ENFORCEMENT`、`enforcementFor`、`enforcementLabel`、
-`declared`、`renderSandbox`。
+`declared`、`renderSandbox`、`expectations.json`、`expectationFor`、`buildView`、
+`disconfirmed_by`、`expected_failure`、`unexpected_pass`。

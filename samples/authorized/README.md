@@ -53,6 +53,27 @@ see the code:
 | `spawn-supervised-probe.mjs` | The same call, but the target is a file (`fixtures/spawn-child.mjs`) so no argument starts with `-` | Under `supervise` the child really starts (`spawned: 1`, `pid: null`) — this is the sample that shows the allowed path |
 | `stream-then-hang.mjs` | Emits trace events, then blocks past the timeout | The timeout fires and already-emitted events survive in the trace |
 
+## Expected failures are declared, not assumed
+
+Three samples above are listed as failing on purpose. That claim lives in
+[`expectations.json`](./expectations.json) next to them, not in this table, because a table entry
+cannot be checked and a predicate can:
+
+| Sample | What stops it |
+|---|---|
+| `crash-tree.mjs` | The broker refuses the spawn (`spawn_denied >= 1`, reason `mode_deny`) and the sample treats the refusal as fatal |
+| `process-tree.mjs` | Same refusal — the A → B → C → D chain never gets its first hop |
+| `mem-pressure.mjs` | The Job Object memory cap; the sample dies of `Failed to allocate memory` with **no** spawn denial |
+
+`scripts/run-one.mjs` exits 3 when every predicate for a sample holds, 1 when any of them does not
+(a declared refusal that stops reproducing is a real failure until the declaration is corrected), and
+1 when a declared sample unexpectedly *completes*. `node scripts/check-expectations.mjs --traces`
+replays the predicates against the newest recorded trace of each sample.
+
+The rule is what keeps this honest: a declaration must read at least one field other than `status`,
+and `disconfirmed_by` must name the observation that would prove the entry wrong. Without those two
+constraints, "expected failure" would be a drawer any new red could be swept into.
+
 ## How these are run
 
 ```bash
@@ -83,6 +104,8 @@ JS_RUNTIME_SPAWN_MODE=supervise \
 and are not run directly; they exist so a supervised child has a fixed, auditable file to run.
 
 Some samples intentionally take 40 seconds or trip the memory cap; that is the signal, not a fault.
+`scripts/run-one.mjs` reports those as `expected_failure` and exits 3 — distinct from the exit 1 of a
+sample that broke for a reason nobody declared.
 
 ## Scope of this directory
 

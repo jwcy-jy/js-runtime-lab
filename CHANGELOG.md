@@ -32,6 +32,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The workspace manifests are resolvable by npm.** Every internal dependency was written as
+  `workspace:*`, which is the pnpm / yarn protocol; npm has never supported it and answers
+  `EUNSUPPORTEDPROTOCOL`. So `npm install` could not succeed in this repository at any point since
+  the first commit — it went unnoticed because CI never installs and no test ever parsed a manifest.
+  The three manifests that had the spec now use `"*"`, which npm resolves to the local workspace
+  package. `tests/unit/workspace-manifests.test.mjs` keeps it that way in four directions: no
+  non-npm protocol may reappear, every `@js-runtime-lab/*` dependency must name a directory that
+  exists, npm must resolve the whole graph offline with `--dry-run`, and a fixture tree still
+  carrying `workspace:*` must be rejected — the guard is tested against a tree where it fails, not
+  only against the tree where it passes.
+- **`apps/report-engine` has a `package.json`.** Root `workspaces` declares `apps/*`, so the one
+  app without a manifest was being collected as a nameless workspace. It declares the only thing
+  its source actually imports: `@js-runtime-lab/policy-engine` (`apps/report-engine/src/index.mjs:4`).
 - **An observation is no longer reported as observed when it was never read.** The `Proxy` get trap
   emitted `status: 'observed'` for any property in the environment allow-list, including the ones
   `defaultValueFor()` has no value for (`navigator.platform`, `navigator.onLine`, and friends).

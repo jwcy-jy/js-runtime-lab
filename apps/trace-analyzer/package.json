@@ -4,6 +4,6 @@
   "type": "module",
   "main": "src/index.mjs",
   "dependencies": {
-    "@js-runtime-lab/trace-schema": "workspace:*"
+    "@js-runtime-lab/trace-schema": "*"
   }
 }

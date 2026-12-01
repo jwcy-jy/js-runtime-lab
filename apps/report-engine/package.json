@@ -1,0 +1,9 @@
+{
+  "name": "@js-runtime-lab/report-engine",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/index.mjs",
+  "dependencies": {
+    "@js-runtime-lab/policy-engine": "*"
+  }
+}

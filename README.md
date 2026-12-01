@@ -50,6 +50,9 @@ There is nothing to install — the package has no dependencies. Verify that you
 node --version   # must print v22.x or newer
 ```
 
+`npm install` is optional — it links the workspace packages and downloads nothing — but it does
+resolve, offline, which `tests/unit/workspace-manifests.test.mjs` keeps true.
+
 If Node is not on `PATH`, or you keep several versions around, point the project at the right binary:
 
 ```bash
@@ -63,7 +66,7 @@ $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ## Quick start
 
 ```bash
-# unit tests (188 specs across 23 files)
+# unit tests (192 specs across 24 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
@@ -71,6 +74,9 @@ node scripts/check-gitignore.mjs
 
 # no third-party code, no foreign licence header, workspace-only deps
 node scripts/check-licenses.mjs
+
+# every manifest is resolvable by npm (offline, --dry-run; nothing is written)
+node --test tests/unit/workspace-manifests.test.mjs
 
 # end-to-end demo: route -> runtime -> trace -> analysis -> policy -> report
 node scripts/run-demo.mjs

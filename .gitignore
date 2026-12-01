@@ -13,6 +13,9 @@ dist/
 *.key
 *.p12
 *.pfx
+*.jks
+id_rsa*
+.ssh/
 certs/
 
 # Local machine config (paths, ports, credentials — never commit)

@@ -1,6 +1,6 @@
 # 待办与基线
 
-最后更新：2026-12-01 · 基线 `af6b4ed` + 许可审查与 CI 修复（未发布）· 单元测试 **168 pass / 0 fail**（21 文件）
+最后更新：2026-12-01 · 基线 `bd1bc68` + 脱敏（未发布）· 单元测试 **168 pass / 0 fail**（21 文件）
 
 这份清单取代 `docs/IMPROVEMENT-PLAN-SANDBOX-EXCLUDED.md`（2026-11-10 的实测快照）。
 那份文档被 `.gitignore:51` 当作内部工作笔记忽略，**不在仓库里**，只在本机保留取证；
@@ -15,6 +15,7 @@
 
 | 编号 | 修了什么 | 落在哪 |
 |---|---|---|
+| 脱敏 | 全库扫描四类（凭证 / 隐私 / 本机路径 / 内网拓扑）：真命中 5 处，全在 `tests/manual/p0/p01-standalone.sh`（钉死的 node 路径 + 仓库根）与 `docs/design-v2.0.0-isolation.md`（账户名、两个 node 路径、一个 AppContainer SID）。改为脚本自解析 + `<user>` / `<node-22>` / `<node-26>` / `<appcontainer-sid>` 占位；`.gitignore` 补 `*.jks` `id_rsa*` `.ssh/`。判定不动的：`C:/Windows*` 与 `C:/Users/Public`（探测目标）、`S-1-16-8192`/`S-1-16-4096`（公开常量）、`Bearer value-123`（合成串）、`tools/dsh-rea-mcp-lite/...`（另一工具的项目名，属默认值） | `tests/manual/p0/p01-standalone.sh` · `docs/design-v2.0.0-isolation.md` · `.gitignore` · 本轮 |
 | A2 | 白名单里有、但 `defaultValueFor()` 没有默认值的属性，原本 emit `observed`，现在 emit `missing`；重复读不会把 missing 洗成 observed | `packages/proxy-observer/src/index.mjs` · 891dad8 |
 | A1 | `redact()` 转义 key、只打码值、空 key 表原样返回。原实现在 key 带元字符时抛 SyntaxError，在 key 表为空时因正则 `()` 恒真把整串变 `[REDACTED]` | `packages/trace-schema/src/index.mjs` · 891dad8 |
 | A3 | `withRetryLimit()` 的额度改为每次调用独立，耗尽时返回带 `error/attempts/humanReview` 的对象，不再返回 `undefined` | `apps/task-router/src/index.mjs` · 891dad8 |

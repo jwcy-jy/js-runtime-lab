@@ -60,6 +60,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **The repository no longer ships this machine's paths and account name.** A scan of every tracked
+  file turned up one place where an absolute path and a Windows user name travelled together:
+  `tests/manual/p0/p01-standalone.sh` hard-coded both a specific Node build and the checkout root,
+  so running it anywhere else failed and reading it told you whose machine produced it. The script
+  now derives the root from its own location and takes `NODE_BIN` from the environment. In
+  `docs/design-v2.0.0-isolation.md` the account name, the two Node install paths and one
+  machine-derived AppContainer SID became `<user>`, `<node-22>` / `<node-26>` and
+  `S-1-15-2-<appcontainer-sid>`; every measurement, error code and byte count is unchanged, because
+  those are the evidence the design rests on. Windows system paths (`C:/Windows`, `C:/Users/Public`)
+  and the public integrity-level constants (`S-1-16-8192`, `S-1-16-4096`) stay as they are: they name
+  the probe target, not the operator. `.gitignore` gains `*.jks`, `id_rsa*` and `.ssh/`.
+
 - **The MCP gateway reports the policy verdict along with the recommendation, and never claims it applied one.**
   `reviewRequired: true` sat in `config/policy.json` with no consumer: `invoke_tool run_sample` returned `analysis.recommendations`
   straight through, so a caller could not tell a recommendation that had been cleared from one that had merely

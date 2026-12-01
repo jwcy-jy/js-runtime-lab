@@ -72,6 +72,36 @@ rather than boundary enforcement, will be closed.
 By opening a pull request you agree that your contribution is licensed under the project's MIT
 license, inbound matching outbound. Do not paste code you do not have the right to relicense.
 
+## Prior art: reading is not copying
+
+Reading another project to understand a mechanism is ordinary engineering. Copying its code is a
+licensing act, and this project is MIT — the narrowest common denominator of the permissive family,
+so it can only take in what MIT can also emit.
+
+| Situation | Allowed? | What it obliges |
+|---|---|---|
+| Reimplement a mechanism you learned by reading | Yes | Nothing; the write-up should say where the idea came from |
+| Copy code from an MIT / ISC / BSD-2 / BSD-3 project | Yes | Keep the original copyright line and its permission notice |
+| Copy code from an Apache-2.0 project | Yes | Keep the notice, carry its `NOTICE` file, and state that you changed the file |
+| Copy code from LGPL / GPL / AGPL / SSPL | No | Not into this repository, not even a "small" function |
+| Copy a snippet with no licence file | No | Absence of a licence means all rights reserved, not public domain |
+
+The neighbouring projects, checked against their currently published package metadata:
+
+| Project | License | Contact with this repo |
+|---|---|---|
+| isolated-vm | ISC | Considered as an isolation layer; not used (a native addon would break the zero-dependency rule) |
+| ses / endo (Agoric) | Apache-2.0 | Read for the compartment vocabulary; no code taken |
+| vm2 | MIT | Read for the escape taxonomy; its own escapes are the reason this project does not pretend an in-process sandbox is a boundary |
+| quickjs-emscripten | MIT | Considered for a second isolation tier; not used |
+| Frida | LGPL-2.0 WITH WxWindows-exception-3.1 | The REA adapters call a separately installed gateway over stdio; no Frida code is vendored, linked, or redistributed |
+
+Where this line matters most is `docs/design-v2.0.0-isolation.md`: every conclusion in it is a
+measurement taken on this machine — `icacls /setintegritylevel`, `CreateRestrictedToken`,
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, the actual Win32 error numbers — not a transcription of
+someone else's implementation. If a future change does lift code from a neighbouring project, the
+commit message has to name the project, the licence, and the file it came from.
+
 ## Conduct
 
 Disagree with the design, not the person. Anything else is out of scope here.

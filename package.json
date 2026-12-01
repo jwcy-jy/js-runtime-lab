@@ -19,7 +19,8 @@
     "net:observe": "node scripts/net-observe.mjs --mode=observe",
     "net:block": "node scripts/net-observe.mjs --mode=block --allow=example.com",
     "check:gitignore": "node scripts/check-gitignore.mjs",
-    "test": "node scripts/check-gitignore.mjs && node --test tests/unit/*.test.mjs"
+    "check:licenses": "node scripts/check-licenses.mjs",
+    "test": "node scripts/check-gitignore.mjs && node scripts/check-licenses.mjs && node --test tests/unit/*.test.mjs"
   },
   "dependencies": {}
 }

@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A licence guard, because "read the source" and "take the source" are one commit apart.** Every
+  sandbox mechanism in this project was learned by reading neighbouring projects, and none of their
+  code is here — but nothing enforced that. `scripts/check-licenses.mjs` now fails the build when a
+  `vendor/` / `third_party/` payload appears, when any manifest depends on something outside the
+  workspace, or when a file carries a licence header other than MIT. It runs in `npm test` and in CI
+  next to the existing secret-path guard. `CONTRIBUTING.md` gains a *Prior art: reading is not
+  copying* table naming the neighbours (isolated-vm ISC, ses Apache-2.0, vm2 MIT, quickjs-emscripten
+  MIT, Frida LGPL-2.0-with-WxWindows-exception) and what each licence would oblige.
+
 ### Fixed
 
 - **An observation is no longer reported as observed when it was never read.** The `Proxy` get trap

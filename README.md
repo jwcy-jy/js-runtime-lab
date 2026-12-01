@@ -58,11 +58,14 @@ $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ## Quick start
 
 ```bash
-# unit tests (164 specs across 20 files)
+# unit tests (168 specs across 21 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
 node scripts/check-gitignore.mjs
+
+# no third-party code, no foreign licence header, workspace-only deps
+node scripts/check-licenses.mjs
 
 # end-to-end demo: route -> runtime -> trace -> analysis -> policy -> report
 node scripts/run-demo.mjs
@@ -610,3 +613,7 @@ non-infringement. See [LICENSE](./LICENSE) for the full MIT terms.
 ## License
 
 [MIT](./LICENSE) © 2026 John
+
+Third-party prior art, and what was actually borrowed from it, is listed in
+[CONTRIBUTING.md → Prior art](./CONTRIBUTING.md#prior-art-reading-is-not-copying). The short version:
+no third-party code is vendored here, and the sandbox conclusions are measurements, not copies.

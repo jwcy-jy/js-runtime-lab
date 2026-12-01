@@ -1,6 +1,6 @@
 # 待办与基线
 
-最后更新：2026-12-01 · 基线 `f9ccb07` + B1/B2（未发布）· 单元测试 **164 pass / 0 fail**（20 文件）
+最后更新：2026-12-01 · 基线 `af6b4ed` + 许可审查与 CI 修复（未发布）· 单元测试 **168 pass / 0 fail**（21 文件）
 
 这份清单取代 `docs/IMPROVEMENT-PLAN-SANDBOX-EXCLUDED.md`（2026-11-10 的实测快照）。
 那份文档被 `.gitignore:51` 当作内部工作笔记忽略，**不在仓库里**，只在本机保留取证；
@@ -25,9 +25,11 @@
 | B3（一部分） | 报告不再手搓 summary：`run-demo.mjs` 原来把 `duration_ms` 写死 0、`truncated` 写死 false，现在用刚写盘并过 schema 的那一份；概览区新增契约告警 | `scripts/run-demo.mjs` · `apps/report-engine/src/index.mjs` · 本轮 |
 | D2 | `missing_apis` 的生成抽成纯函数 `missingApisFromEvents()` 并加断言钉住「同一份 events 两次调用逐字节相等」；schema 拒绝重复项；analyzer 与 events 对账，不一致就写进 observations | `apps/runtime-host/src/index.mjs` · 本轮 |
 | D1 | 每条事件带 `caller`（形如 `文件@函数`，不含路径与行列号）：`emit()` 取栈里第一个不在垫片内的帧，整条栈都在垫片内时记 `shim:<file>`，认不出记 `unattributed`，旧 trace 记 `<none>`。`summary.callers` 存分布，analyzer 与报告都渲染它；只有库在读的缺失项标 `only_library_reads`。另加一次性 `globalThis.preexisting` 快照，用来区分「宿主本来就有的」与「垫片补的」 | `packages/proxy-observer/src/index.mjs` · `apps/runtime-host/src/index.mjs` · 本轮 |
-| C3（一部分） | 新增 7 个测试文件；`trace-contract` 12 条 + `proxy-observer` 9 条 + `policy-review` 6 条 + `mcp-health` 8 条。总数 117 → **164**（20 文件） | `tests/unit/` · 837/891dad8/9376e8d/本轮 |
+| C3（一部分） | 新增 7 个测试文件；`trace-contract` 12 条 + `proxy-observer` 9 条 + `policy-review` 6 条 + `mcp-health` 8 条。总数 117 → **168**（21 文件） | `tests/unit/` · 837/891dad8/9376e8d/本轮 |
 | B1 | `health_check` 不再写死 `'66 (gateway)'` 与 `'6.5.0'`：工具数从 `data/tools-model.json` 读（数组长度优先），读不到是 `null`；探活改为显式 `{"probe":true}`；**没探活时 `available` 是 `null` 而不是 `false`** —— 「没查」与「查了不通」是两件事 | `apps/mcp-server/src/health.mjs` · `index.mjs` · 本轮 |
 | B2 | 删掉 `runtime:serve` 脚本、`config/default.json` 的 `port: 8731`、`config-loader` 里的 `JS_RUNTIME_PORT` 与 README 的同类声明；`skills/javascript/js-trace/SKILL.md` 的命令改为 `run-one.mjs`。这个仓库没有常驻服务，就不该留一个端口的描述 | `package.json` · `config/default.json` · `packages/config-loader/src/index.mjs` · 本轮 |
+| CI 红 | `tests/unit/trace-contract.test.mjs:168` 的跳过判据写成 `if (!(await probeSandbox()))`，而 `probeSandbox()` 返回的是 `{available, reason}` —— 对象恒真，于是 ubuntu 两格不跳过、照跑、拿到 0 个事件再断言失败（run 46576892187 / 46578042257）。改为读 `.available` 并把 `reason` 写进 skip 消息 | `tests/unit/trace-contract.test.mjs` · 本轮 |
+| 许可 | 新增 `scripts/check-licenses.mjs`：无 `vendor/` `third_party/`、所有 manifest 只依赖 workspace 包、除 MIT 外不得出现别的许可头。接进 `npm test` 与 CI，紧挨着已有的密钥路径检查 | `scripts/check-licenses.mjs` · `package.json` · `.github/workflows/ci.yml` · 本轮 |
 | B5（一部分） | `policy-engine` 新增 `reviewOutcome()`：每条建议带裁决、`applied` 恒为 false、策略读不到时全判 deny。网关 `invoke_tool run_sample` 不再原样透传 `analysis.recommendations` | `packages/policy-engine/src/index.mjs` · `apps/mcp-server/src/index.mjs` · 本轮 |
 
 `JRL_TRACE_DIR` 不算 C2 的漏项：`child.mjs` 确实不读它，读它的是

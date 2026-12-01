@@ -30,6 +30,9 @@ jobs:
       - name: Verify no secret path can be committed
         run: node scripts/check-gitignore.mjs
 
+      - name: Verify no third-party code or foreign licence slipped in
+        run: node scripts/check-licenses.mjs
+
       - name: Unit tests
         shell: bash
         run: node --test tests/unit/*.test.mjs

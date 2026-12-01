@@ -12,6 +12,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../../..');
 const STATE_FILE = path.join(ROOT, 'config/mcp-state.json');
 const CONFIG_FILE = path.join(ROOT, 'config/default.json');
+const POLICY_FILE = path.join(ROOT, 'config/policy.json');
 
 // 路径解析交给 packages/config-loader：仓库里不保存本机盘符，
 // 首次调用时解析一次并缓存（环境变量 / config/local.json 都可覆盖）。
@@ -138,6 +139,7 @@ async function invokeTool(toolName, args) {
   if (toolName === 'run_sample') {
     const { runTask, loadConfigFile } = await import(pathToFileURL(path.join(ROOT,'apps/runtime-host/src/index.mjs')).href);
     const { analyze } = await import(pathToFileURL(path.join(ROOT,'apps/trace-analyzer/src/index.mjs')).href);
+    const { loadPolicy, reviewOutcome } = await import(pathToFileURL(path.join(ROOT,'packages/policy-engine/src/index.mjs')).href);
     const cfg = await loadConfigFile(CONFIG_FILE);
     const sample = args && args.sample;
     const envVersion = (args && args.env_version) || 'v2';
@@ -146,7 +148,14 @@ async function invokeTool(toolName, args) {
     const traceDir = path.join(ROOT, 'traces', taskId);
     const r = await runTask({ taskId, sample, envVersion, cfg, traceDir });
     const a = await analyze(traceDir);
-    return { ok:true, taskId, status: r.status, total_events: r.summary.total_events, missing_apis: r.summary.missing_apis, recommendations: a.analysis.recommendations };
+    // 网关这里是唯一让「结论」走出仓库的门口，所以 reviewRequired 必须跟着结论一起走。
+    // 以前直接把 analysis.recommendations 原样返回：调用方无法区分「已确认」与
+    // 「只是被列出来了」，而 config/policy.json 里那句 reviewRequired: true 也就没人消费。
+    // 策略文件读不到时按 deny 处理（reviewOutcome 的 policy_loaded:false），不按放行。
+    let policy = null;
+    try { policy = await loadPolicy(POLICY_FILE); } catch { policy = null; }
+    const review = reviewOutcome(a.analysis, policy);
+    return { ok:true, taskId, status: r.status, total_events: r.summary.total_events, missing_apis: r.summary.missing_apis, recommendations: review.decisions, review };
   }
   // 其余：转发 REA 网关；未配置时返回可读提示而不是硬错误
   const entry = await reaEntry();

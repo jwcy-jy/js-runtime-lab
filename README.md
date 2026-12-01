@@ -58,7 +58,7 @@ $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ## Quick start
 
 ```bash
-# unit tests (150 specs across 17 files)
+# unit tests (156 specs across 18 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
@@ -124,6 +124,11 @@ Four meta-tools are exposed so a single controlled surface covers both chains:
 | `list_capabilities` | Enumerate capability groups and their state |
 | `activate_tool_group` | Turn `rea` / `pcap` / others on or off |
 | `invoke_tool` | `run_sample` for the shim chain, or forward to a REA tool |
+
+`run_sample` returns `recommendations` with a policy verdict on each one (`verdict: allow|deny`), plus a
+`review` block carrying `reviewRequired`, `applied: false`, and the allow/deny counts. The `applied` field
+is a constant, not a status: this engine decides, it does not modify the environment whitelist. If
+`config/policy.json` cannot be read, `review.policy_loaded` is `false` and everything is denied.
 
 ```json
 { "tool": "run_sample", "arguments": { "sample": "/abs/path/sample.mjs", "env_version": "v2" } }

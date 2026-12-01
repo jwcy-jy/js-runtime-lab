@@ -1,6 +1,6 @@
 # 待办与基线
 
-最后更新：2026-12-01 · 基线 `79e14ce` + 事件归属（未发布）· 单元测试 **150 pass / 0 fail**（17 文件）
+最后更新：2026-12-01 · 基线 `7e91556` + 裁决进网关（均未发布）· 单元测试 **156 pass / 0 fail**（18 文件）
 
 这份清单取代 `docs/IMPROVEMENT-PLAN-SANDBOX-EXCLUDED.md`（2026-11-10 的实测快照）。
 那份文档被 `.gitignore:51` 当作内部工作笔记忽略，**不在仓库里**，只在本机保留取证；
@@ -25,7 +25,8 @@
 | B3（一部分） | 报告不再手搓 summary：`run-demo.mjs` 原来把 `duration_ms` 写死 0、`truncated` 写死 false，现在用刚写盘并过 schema 的那一份；概览区新增契约告警 | `scripts/run-demo.mjs` · `apps/report-engine/src/index.mjs` · 本轮 |
 | D2 | `missing_apis` 的生成抽成纯函数 `missingApisFromEvents()` 并加断言钉住「同一份 events 两次调用逐字节相等」；schema 拒绝重复项；analyzer 与 events 对账，不一致就写进 observations | `apps/runtime-host/src/index.mjs` · 本轮 |
 | D1 | 每条事件带 `caller`（形如 `文件@函数`，不含路径与行列号）：`emit()` 取栈里第一个不在垫片内的帧，整条栈都在垫片内时记 `shim:<file>`，认不出记 `unattributed`，旧 trace 记 `<none>`。`summary.callers` 存分布，analyzer 与报告都渲染它；只有库在读的缺失项标 `only_library_reads`。另加一次性 `globalThis.preexisting` 快照，用来区分「宿主本来就有的」与「垫片补的」 | `packages/proxy-observer/src/index.mjs` · `apps/runtime-host/src/index.mjs` · 本轮 |
-| C3（一部分） | 新增 4 个测试文件；`trace-contract` 12 条 + `proxy-observer` 9 条。总数 117 → **150**（17 文件） | `tests/unit/` · 837/891dad8/9376e8d/本轮 |
+| C3（一部分） | 新增 5 个测试文件；`trace-contract` 12 条 + `proxy-observer` 9 条 + `policy-review` 6 条。总数 117 → **156**（18 文件） | `tests/unit/` · 837/891dad8/9376e8d/本轮 |
+| B5（一部分） | `policy-engine` 新增 `reviewOutcome()`：每条建议带裁决、`applied` 恒为 false、策略读不到时全判 deny。网关 `invoke_tool run_sample` 不再原样透传 `analysis.recommendations` | `packages/policy-engine/src/index.mjs` · `apps/mcp-server/src/index.mjs` · 本轮 |
 
 `JRL_TRACE_DIR` 不算 C2 的漏项：`child.mjs` 确实不读它，读它的是
 `samples/authorized/crash-tree.mjs:7` 与 `process-tree.mjs:10`（两个样本往 trace 目录写 PID 文件）。
@@ -72,11 +73,8 @@ kitsune 那条「标记跨层不一致」的判据是同一件事。
 
 ## P0 · 会让人把没做的事当成做了
 
-**B5 · 策略引擎只在 `scripts/` 里被调用。**
-`run-demo.mjs:35`、`run-one.mjs:71`、`net-observe.mjs:157`。`apps/` 下零调用。
-`reviewRequired: true` 打出来后没有人消费：网关跑样本时不做这一步审核。
-
-_（D1 已于本轮修掉，见「已修」表。P0 现在只剩 B5。）_
+_（本轮已清空。D1 见「已修」表；B5 的出口部分已修 —— 网关现在把 `reviewOutcome()` 的
+裁决与建议一起返回。剩下的是 A5 那条口径工作：报告里逐项标注每条 deny 由哪一层执行。）_
 
 ---
 
@@ -126,12 +124,11 @@ _（D1 已于本轮修掉，见「已修」表。P0 现在只剩 B5。）_
 
 ## 排期建议
 
-1. **B5（把 `reviewRequired: true` 接进网关那一跳）**。审核打出来没人消费，
-   等于告诉了使用者一件没发生的事。也是现在 P0 上唯一还开着的一条。
-2. **B1 + B2 一起做**：都是「配置声明了一个不存在的形态」，一次改完。
-3. **B3 剩下的三格 + A5 的报告侧标注**（`enforced-by` / `declared-only`）一起做，同属「报告要能自证」。
-4. **C1 一行补上**，顺手。
-5. **v3.0.0 isolate-low 冻结**（见上「已评估、不做」）。它只买到写隔离，
+1. **B1 + B2 一起做**：都是「配置声明了一个不存在的形态」，一次改完。
+2. **B3 剩下的三格 + A5 的报告侧标注**（`enforced-by` / `declared-only`）一起做，同属「报告要能自证」。
+   B5 的出口这轮已经接上，剩下这半条与 A5 是同一件事的两种说法，合在一起做省一轮。
+3. **C1 一行补上**，顺手。
+4. **v3.0.0 isolate-low 冻结**（见上「已评估、不做」）。它只买到写隔离，
    优先级低于「现有结论对不对」。
 
 ---
@@ -140,4 +137,5 @@ _（D1 已于本轮修掉，见「已修」表。P0 现在只剩 B5。）_
 
 每条都附了文件与行号。行号会随重构漂移，检索关键词比行号可靠：
 `policy.deny`、`'66 (gateway)'`、`createServer`、`missingApisFromEvents`、
-`summaryProblems`、`markResourceTiming`、`contract_ok`、`callerBreakdown`、`captureCaller`。
+`summaryProblems`、`markResourceTiming`、`contract_ok`、`callerBreakdown`、`captureCaller`、
+`reviewOutcome`、`policy_loaded`、`applied`。

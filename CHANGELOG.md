@@ -49,6 +49,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **The MCP gateway reports the policy verdict along with the recommendation, and never claims it applied one.**
+  `reviewRequired: true` sat in `config/policy.json` with no consumer: `invoke_tool run_sample` returned `analysis.recommendations`
+  straight through, so a caller could not tell a recommendation that had been cleared from one that had merely
+  been listed — and in a shim set, those two things have opposite consequences. `policy-engine` now exports
+  `reviewOutcome()`, which attaches a verdict per recommendation and returns `applied: false` unconditionally:
+  the engine decides, nothing applies. An unreadable policy file is reported as `policy_loaded: false` and every
+  recommendation is denied rather than allowed — failing to read a policy is not the same as having none.
+  The `deny` list keeps its status as an audit vocabulary; the paragraph in the README that says so is unchanged,
+  because this change moved the review into the output path, not into the enforcement path.
+
 - **`summary.json` and `result.json` are now checked against a contract before they are written.**
   `TraceSummarySchema` and `TaskResultSchema` were `parse(x) { return x; }` — they accepted a summary
   with no `missing_apis`, a string where a count belongs, or an unknown `status`, and every downstream

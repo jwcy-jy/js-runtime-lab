@@ -24,8 +24,78 @@ export const TraceEventSchema = {
   },
 };
 
-export const TraceSummarySchema = { parse(s) { return s; } };
-export const TaskResultSchema = { parse(r) { return r; } };
+const isStr = (v) => typeof v === 'string';
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const isBool = (v) => typeof v === 'boolean';
+const isCount = (v) => Number.isInteger(v) && v >= 0;
+const isUnique = (v) => !Array.isArray(v) || new Set(v).size === v.length;
+
+/**
+ * summary.json 的契约。
+ *
+ * 以前这两个 schema 是 parse(s) { return s; } 的空壳：写得出来、写得缺字段、
+ * 写错类型都不报。后果不是"少一个字段"，而是下游各自兜空 —— 兜空等于替样本
+ * 宣布"这里没问题"（见 docs/TODO.md B6）。字段清单来自
+ * apps/runtime-host/src/index.mjs 的 summary 字面量；改那边就要改这里。
+ */
+export const TraceSummarySchema = {
+  parse(s) {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) fail('summary not object');
+    if (!isStr(s.task_id) || !s.task_id) fail('summary.task_id must be a non-empty string');
+    if (!isStr(s.env_version) || !s.env_version) fail('summary.env_version must be a non-empty string');
+    if (!TASK_STATUS.includes(s.status)) fail('summary.status unknown: ' + s.status);
+    for (const k of ['duration_ms', 'total_events', 'oversize_events', 'spawn_spawned', 'spawn_denied']) {
+      if (!isNum(s[k])) fail('summary.' + k + ' must be a number');
+    }
+    if (!isCount(s.total_events)) fail('summary.total_events must be a non-negative integer');
+    for (const k of ['truncated', 'timed_out', 'cancelled', 'job_assigned']) {
+      if (k in s && !isBool(s[k])) fail('summary.' + k + ' must be a boolean');
+    }
+    for (const k of ['missing_apis', 'exceptions']) {
+      if (!Array.isArray(s[k]) || !s[k].every(isStr)) fail('summary.' + k + ' must be a string array');
+    }
+    // 去重也是契约：同一项出现两次，补环境清单就会重复计数。
+    // 顺序（"谁先被读"）无法只凭这个数组判定 —— 它由 events 决定，
+    // 因此那一条在分析器里与 events 对账（见 apps/trace-analyzer/src/index.mjs）。
+    if (!isUnique(s.missing_apis)) fail('summary.missing_apis must not contain duplicates');
+    if (s.sandbox !== undefined && s.sandbox !== null && !isStr(s.sandbox)) fail('summary.sandbox must be a string');
+    return s;
+  },
+};
+
+/**
+ * result.json 的契约：它是"这次运行到底发生了什么"的对外凭据。
+ * summary_path / events_path 必须指得到东西，否则报告里的证据链是断的。
+ */
+export const TaskResultSchema = {
+  parse(r) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) fail('result not object');
+    if (!isStr(r.task_id) || !r.task_id) fail('result.task_id must be a non-empty string');
+    if (!TASK_STATUS.includes(r.status)) fail('result.status unknown: ' + r.status);
+    if (!isNum(r.exit_code) && r.exit_code !== null) fail('result.exit_code must be a number or null');
+    for (const k of ['truncated', 'timed_out', 'cancelled']) {
+      if (!isBool(r[k])) fail('result.' + k + ' must be a boolean');
+    }
+    for (const k of ['stdout', 'stderr']) {
+      if (!isStr(r[k])) fail('result.' + k + ' must be a string');
+    }
+    for (const k of ['summary_path', 'events_path']) {
+      if (!isStr(r[k]) || !r[k]) fail('result.' + k + ' must be a non-empty string');
+    }
+    if (r.error !== null && r.error !== undefined && !isStr(r.error)) fail('result.error must be a string or null');
+    return r;
+  },
+};
+
+/**
+ * 不抛的契约体检：分析器读的是磁盘上的旧文件，崩掉会把"数据不全"伪装成
+ * "样本异常"。返回问题清单（空数组 = 合规），由调用方决定是记一条观察还是拒绝。
+ * @param {unknown} s
+ * @returns {string[]}
+ */
+export function summaryProblems(s) {
+  try { TraceSummarySchema.parse(s); return []; } catch (e) { return [String(e && e.message ? e.message : e)]; }
+}
 
 const ACTIONS = ['add_mock_property','add_mock_method','add_mock_object','add_test_fixture'];
 const RISKS = ['low','medium','high'];

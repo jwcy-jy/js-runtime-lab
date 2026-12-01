@@ -13,6 +13,12 @@ export async function renderReport({ taskId, summary, analysis, outDir }) {
   L.push('- 事件数：' + summary.total_events);
   L.push('- 耗时：' + summary.duration_ms + ' ms');
   L.push('- 截断：' + (summary.truncated ? '是' : '否'));
+  // 报告的第一屏就要能看出"这份数据自己合规吗"。缺字段的 summary 照样渲染，
+  // 但必须自己说出来 —— 否则读者会把空白当成"没有缺失"。
+  if (summary.contract_ok === false) {
+    L.push('- ⚠ summary 不符合契约：这些结论来自一份自己就不合规的 trace，需用新的 trace 复核');
+    for (const p of (summary.contract_problems || [])) L.push('  - ' + p);
+  }
   L.push('');
   L.push('## 观察（observations）');
   for (const o of analysis.observations) L.push('- ' + o);

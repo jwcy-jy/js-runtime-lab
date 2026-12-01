@@ -37,6 +37,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **`summary.json` and `result.json` are now checked against a contract before they are written.**
+  `TraceSummarySchema` and `TaskResultSchema` were `parse(x) { return x; }` — they accepted a summary
+  with no `missing_apis`, a string where a count belongs, or an unknown `status`, and every downstream
+  reader then defaulted the gap to something harmless. A missing field read as "no missing APIs" is
+  the report claiming the sample was clean. Both schemas now validate against the field list the
+  runtime actually writes, `runTask()` parses before writing, the analyzer reports contract problems in
+  its observations instead of throwing (old trace files on disk are not the analyzer's fault), and the
+  report shows a warning when the trace it is describing does not satisfy its own contract.
+- **`summary.missing_apis` is produced by a named pure function, and the report uses the real summary.**
+  The list is the input to "what shim do I write next", so it has to be byte-stable between two runs of
+  the same trace and in first-read order — otherwise a diff is all noise. It is now `missingApisFromEvents()`
+  with a determinism test; the analyzer cross-checks it against the events on disk and says so when the
+  two disagree (which means the files are not from the same run). Separately, `run-demo.mjs` used to hand
+  the report engine a hand-written summary with `duration_ms: 0` and `truncated: false`; the report's two
+  numbers never matched the run. It now passes the analyzed summary, which came from the validated file.
 - **The runtime child's readable surface is three paths, not the project root.**
   `--allow-fs-read` was handed the project root, which also exposes `config/policy.json` — a sample
   that can read the policy can choose the actions the policy does not deny. The child now reads its

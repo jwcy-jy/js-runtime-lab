@@ -30,12 +30,14 @@ const traceDir = path.join(ROOT, 'traces', taskId);
 const { status, events, sandbox, exit_code, summary } = await runTask({ taskId, sample, envVersion: 'v2', cfg, traceDir });
 console.log('task status:', status, 'events:', events.length, 'sandbox:', sandbox, 'exit_code:', exit_code);
 
-const { analysis } = await analyze(traceDir);
+const { summary: analyzedSummary, analysis } = await analyze(traceDir);
 const policy = await loadPolicy(path.join(ROOT, 'config/policy.json'));
 const review = reviewAnalysis(analysis, policy);
 console.log('recommendations:', review.decisions.map(d => d.target + '.' + d.property + '=' + d.verdict));
 
-const report = await renderReport({ taskId, summary: { task_id: taskId, env_version: 'v2', status, total_events: events.length, duration_ms: 0, truncated: false }, analysis, outDir: path.join(ROOT, 'reports') });
+// 以前这里手搓了一份 summary 字面量，duration_ms 直接写 0、truncated 直接写 false ——
+// 报告里的两个数字从来没跟真实运行对过。现在用刚写盘、并已过 schema 的那一份。
+const report = await renderReport({ taskId, summary: analyzedSummary, analysis, outDir: path.join(ROOT, 'reports') });
 console.log('report:', report);
 
 // ---- 退出码判定（三态）----

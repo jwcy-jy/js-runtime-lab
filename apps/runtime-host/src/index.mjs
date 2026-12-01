@@ -16,6 +16,8 @@ import { loadConfig as loadResolvedConfig } from '../../../packages/config-loade
 // 取别名：本文件里 activeProcessLimit 已经是一个局部变量（Job Object 的进程上限），
 // 同名导入会被 TDZ 静默遮蔽，调用时报 not a function 而不是导入失败 —— 那种报错看不出根因。
 import { activeProcessLimit as brokerProcessLimit } from '../../../packages/child-broker/src/index.mjs';
+// summary/result 是报告的唯一凭据，落盘前按契约自检（B6）。以前这两个 schema 是空壳。
+import { TraceSummarySchema, TaskResultSchema } from '../../../packages/trace-schema/src/index.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CHILD = path.join(__dirname, 'child.mjs');
@@ -35,6 +37,19 @@ const ENV_ALLOW = [
   'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS',
   'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'COMSPEC', 'PATHEXT',
 ];
+
+/**
+ * 从事件流推出缺失清单。
+ *
+ * 是纯函数是为了能被单测钉住：同一份 events 两次调用必须逐字节相等。
+ * 这份清单的用法是"照着补环境"，顺序一变（比如有人改成先 sort 或改用对象键序），
+ * 两次运行 diff 全是噪声，人就再也不看了（docs/TODO.md D2）。
+ * @param {Array<{target: string, property: string, status: string}>} events
+ * @returns {string[]} 按首次读取顺序去重的 "target.property"
+ */
+export function missingApisFromEvents(events) {
+  return Array.from(new Set((events || []).filter((e) => e && e.status === 'missing').map((e) => e.target + '.' + e.property)));
+}
 
 export function buildChildEnv(extra) {
   const out = {};
@@ -283,7 +298,7 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       total_events: events.length,
       truncated: truncated || (final && final.truncated === true) || false,
       oversize_events: oversizeEvents,
-      missing_apis: Array.from(new Set(events.filter((e) => e.status === 'missing').map((e) => e.target + '.' + e.property))),
+      missing_apis: missingApisFromEvents(events),
       exceptions: events.filter((e) => e.type === 'exception').map((e) => e.details && e.details.message).filter(Boolean),
       sandbox_read_error: sandboxResult.readError || '',
       net: (final && final.net) || null,
@@ -294,10 +309,11 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       spawn_denied: (final && final.spawn && final.spawn.denied) || 0,
     };
 
-    // 整文件覆写，避免多次运行累积污染（修 D-11）
-    await writeFile(eventsPath, events.map((e) => JSON.stringify(e)).join('\n') + (events.length ? '\n' : ''), 'utf8');
-    await writeFile(summaryPath, JSON.stringify(summary, null, 2) + '\n', 'utf8');
-    await writeFile(resultPath, JSON.stringify({
+    // 落盘前先体检。这两个文件是报告的唯一凭据：写出一份自己都不合规的
+    // summary，下游各自兜空，最后读起来像"样本没问题"。schema 出错是代码 bug，
+    // 不是样本 bug，所以这里直接抛，让这次任务失败得看得见。
+    TraceSummarySchema.parse(summary);
+    const resultDoc = {
       task_id: taskId,
       status,
       sandbox: sandboxResult.sandbox,
@@ -313,7 +329,13 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       error: sandboxResult.sandboxUnavailable ? sandboxResult.readError : (final && final.error) || null,
       net: (final && final.net) || null,
       spawn: (final && final.spawn) || null,
-    }, null, 2) + '\n', 'utf8');
+    };
+    TaskResultSchema.parse(resultDoc);
+
+    // 整文件覆写，避免多次运行累积污染（修 D-11）
+    await writeFile(eventsPath, events.map((e) => JSON.stringify(e)).join('\n') + (events.length ? '\n' : ''), 'utf8');
+    await writeFile(summaryPath, JSON.stringify(summary, null, 2) + '\n', 'utf8');
+    await writeFile(resultPath, JSON.stringify(resultDoc, null, 2) + '\n', 'utf8');
 
     log.info({ taskId, status, events: events.length, ms: summary.duration_ms, sandbox: sandboxResult.sandbox }, 'task done');
     return {

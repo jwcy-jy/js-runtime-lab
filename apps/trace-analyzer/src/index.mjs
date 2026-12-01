@@ -2,7 +2,7 @@
 // 与补环境 recommendations（target/property/action/risk/requires_validation）。
 
 import { readFile } from "node:fs/promises";
-import { AnalysisSchema } from "../../../packages/trace-schema/src/index.mjs";
+import { AnalysisSchema, summaryProblems } from "../../../packages/trace-schema/src/index.mjs";
 
 export async function analyze(traceDir) {
   const events = await readJsonl(traceDir + '/events.jsonl');
@@ -22,6 +22,21 @@ export async function analyze(traceDir) {
     observations.push('summary.missing_apis 缺失或不是数组，已按空处理；结论可能不完整。');
   }
   if (summary.truncated) observations.push('trace 被截断（超上限），结论可能不完整。');
+  // 契约体检的结论要进报告，不能只留在日志里：读报告的人看不见"这份 summary
+  // 自己就不合规"，就会把缺失当成样本行为。不抛，因为这是运维侧的数据问题。
+  const problems = summaryProblems(summary);
+  for (const p of problems) observations.push('summary 不符合契约：' + p + '；据此得出的结论需要用新的 trace 复核。');
+  // 顺序声明：missing_apis 是"首次读取顺序"。分析器按事件重算时若与它不一致，
+  // 说明 summary 和 events 不是同一次运行写的 —— 这种 trace 不能当证据用。
+  if (Array.isArray(summary.missing_apis)) {
+    const fromEvents = Array.from(new Set(events.filter((e) => e.status === 'missing').map((e) => e.target + '.' + e.property)));
+    const drift = fromEvents.length !== summary.missing_apis.length
+      || fromEvents.some((k, i) => k !== summary.missing_apis[i]);
+    if (drift) {
+      observations.push('summary.missing_apis 与 events 对不上（' + summary.missing_apis.length + ' vs ' + fromEvents.length + '）：'
+        + '这两个文件可能不是同一次运行写的，缺失清单以 events 为准。');
+    }
+  }
 
   for (const [key, meta] of Object.entries(missing)) {
     // 属性名本身可能带点（location.host.name 之类），只能切第一个点。
@@ -42,7 +57,8 @@ export async function analyze(traceDir) {
   }
 
   const analysis = AnalysisSchema.parse({ observations, derivations, inferences, recommendations });
-  return { summary, analysis } ;
+  // 回传时带上体检结论：报告要能自己声明"这份数据合规吗"，而不是由调用方再猜一次。
+  return { summary: Object.assign({}, summary, { contract_ok: problems.length === 0, contract_problems: problems }), analysis };
 }
 
 async function readJsonl(file) {

@@ -1,10 +1,10 @@
 # 待办与基线
 
-最后更新：2026-12-01 · 基线 `9376e8d` + 本次 performance 转发（未发布）· 单元测试 **136 pass / 0 fail**（16 文件）
+最后更新：2026-12-01 · 基线 `b559c7b` + 本轮契约与口径修正（未发布）· 单元测试 **145 pass / 0 fail**（17 文件）
 
 这份清单取代 `docs/IMPROVEMENT-PLAN-SANDBOX-EXCLUDED.md`（2026-11-10 的实测快照）。
 那份文档被 `.gitignore:51` 当作内部工作笔记忽略，**不在仓库里**，只在本机保留取证；
-条目编号（A1–A5 / B1–B7 / C1–C4）继续沿用，但「修了没有」以本文为准。
+条目编号（A1–A5 / B1–B7 / C1–C4 / D1–D2）继续沿用，但「修了没有」以本文为准。
 
 判定口径只有一条：**能在本机用一条命令复现的才算「还开着」**。写「应该有问题」不算，
 因为这份清单的第一版就混进过三条已经不复现的条目。
@@ -21,34 +21,71 @@
 | B4 | analyzer 对缺 `missing_apis` 的 summary 按 `[]` 处理并在 observations 里明说；`location.host.name` 只切第一个点 | `apps/trace-analyzer/src/index.mjs` · 891dad8 |
 | A4 | 子进程可读面从项目根收窄到三处：样本目录、`apps/runtime-host/src` + `packages`、本任务 trace 目录。`config/`、`.env*`、`tests/`、`scripts/`、`reports/` 在外。同一清单喂给 `JRL_SPAWN_READ_PATHS` | `apps/runtime-host/src/index.mjs` · 9376e8d |
 | C2（一半） | `child.mjs` 现在读 `JRL_MAX_EVENT_BYTES` 做前置钳制，超限事件换成 `{__oversize__:true}` 标记，父进程计入 `summary.oversize_events`，与 `truncated` 分开 | `apps/runtime-host/src/child.mjs` · 9376e8d |
-| C3（一部分） | 新增 4 个测试文件 17 条断言：trace-schema、proxy-observer、trace-analyzer、runtime-host-args。总数 117 → 134 | `tests/unit/` · 837/891dad8/9376e8d |
+| B6 | `TraceSummarySchema` / `TaskResultSchema` 实装校验（字段清单对齐 runtime-host 的 summary 字面量）；`runtime-host` 落盘前 parse，`analyzer` 用不抛的 `summaryProblems()` 体检并把问题写进 observations，报告首屏渲染 `contract_ok` | `packages/trace-schema/src/index.mjs` · `apps/runtime-host/src/index.mjs` · 本轮 |
+| B3（一部分） | 报告不再手搓 summary：`run-demo.mjs` 原来把 `duration_ms` 写死 0、`truncated` 写死 false，现在用刚写盘并过 schema 的那一份；概览区新增契约告警 | `scripts/run-demo.mjs` · `apps/report-engine/src/index.mjs` · 本轮 |
+| D2 | `missing_apis` 的生成抽成纯函数 `missingApisFromEvents()` 并加断言钉住「同一份 events 两次调用逐字节相等」；schema 拒绝重复项；analyzer 与 events 对账，不一致就写进 observations | `apps/runtime-host/src/index.mjs` · 本轮 |
+| C3（一部分） | 新增 4 个测试文件、`tests/unit/trace-contract.test.mjs` 9 条。总数 117 → **145**（17 文件） | `tests/unit/` · 837/891dad8/9376e8d/本轮 |
 
 `JRL_TRACE_DIR` 不算 C2 的漏项：`child.mjs` 确实不读它，读它的是
 `samples/authorized/crash-tree.mjs:7` 与 `process-tree.mjs:10`（两个样本往 trace 目录写 PID 文件）。
 
 ---
 
-## 还开着（按「会不会让人得出错结论」排序）
+## 还挂着，但性质变了：不是缺陷，是口径
 
-### P0 · 会让人把没做的事当成做了
+**A5 · `config/policy.json` 的 `deny` 是审计口径，不是执行路径。**
 
-**A5 · `config/policy.json` 的 `deny` 数组没有任何执行者。**
-全仓检索 `policy.deny` 在 `.mjs` 里 0 命中：`reviewAnalysis()` 读的是 `policy.allow` 与
-`policy.reviewRequired`（`packages/policy-engine/src/index.mjs:20-42`），从不读 `deny`；
-`loopLimit` 同样 0 命中。网络实际由 `config.net.mode` 控制，而它的默认值是 `off` ——
-既不拦也不记。也就是说 `deny: ["network_egress"]` 今天只是一行声明。
-两条路：把它接进执行链（谁在哪一步被拦要先定义清楚，算架构改动），或者从
-`config/policy.json` 删掉 `deny` 并在 README 明写「策略里没有网络维度」。
+事实没变：全仓检索 `policy.deny` 在 `.mjs` 里 0 命中，`reviewAnalysis()` 只读 `allow`
+与 `reviewRequired`（`packages/policy-engine/src/index.mjs:20-42`），`loopLimit` 同样 0 命中。
 
-**B6 · schema 三件套里两个是空壳。**
-`packages/trace-schema/src/index.mjs:27-28` 仍是 `{ parse(s) { return s; } }`。
-`TraceEventSchema` 有真校验，但全仓 1 命中 —— 就是定义处。定义了、没接。
+结论改了：**不给它写执行器**。`deny` 里那三项（`exec_system_command` /
+`read_arbitrary_file` / `network_egress`）已经被 L0–L3 实际拦住，而 `reviewAnalysis()` 是
+**事后**对分析结果裁决 —— 它的位置本来就不在执行路径上。硬接一个执行器，是让两套机制
+抢同一件事的解释权，还会掩盖「哪一层在真正拦」这个更重要的信息。
+
+该做的是把它降级成审计口径：报告里逐项标注这条 deny 由谁执行
+（`job-object` / `permission-model` / `child-broker` / `net-observer`），
+执行者为空时标注 `declared-only`。**报告不能把声明当执行** —— 这与
+kitsune 那条「标记跨层不一致」的判据是同一件事。
+剩余工作：让 README 的 policy 段说清这一点（已在本轮补），报告侧逐项标注留作下一步。
+
+---
+
+## 已评估、不做（冻结）
+
+**v3.0.0 isolate-low / v3.1.0 AppContainer。**
+
+理由不是难度，是**它守的门是关着的**：低完整性级别只在非 Node 子进程上产生收益
+（Node 子进程的写入早被 `--allow-fs-write=traceDir` 卡死），而非 Node 子进程在当前配置下
+根本起不来 —— `config/default.json` 的 `spawn.mode` 是 `deny`，`allowNode:true` 只管 node。
+
+而且低 IL 只买到写隔离：读（`win.ini`、仓库 `package.json`）与网络（http/https 均 200）
+都不受影响 —— 详见 [`design-v2.0.0-isolation.md`](./design-v2.0.0-isolation.md) §9.3 的双跑对照表。
+真要跑不可信代码，业界的答案是换运行时（isolated-vm 的独立 V8 Isolate，或 quickjs-emscripten
+的 WASM 沙箱），不是加操作系统级的访问限制。
+
+那份 §9 的实测记录**保留**，性质从「v3.0.0 的前置取证」变成「我们试过、并且知道为什么不做」。
+它值钱的地方正是挡住下一轮有人再问一遍。
+
+---
+
+## P0 · 会让人把没做的事当成做了
 
 **B5 · 策略引擎只在 `scripts/` 里被调用。**
 `run-demo.mjs:35`、`run-one.mjs:71`、`net-observe.mjs:157`。`apps/` 下零调用。
 `reviewRequired: true` 打出来后没有人消费：网关跑样本时不做这一步审核。
 
-### P1 · 会误导使用者
+**D1 · trace 事件没有调用归属，分不清「样本主动探测」与「库内部调用」。**
+事件只有 `target` / `property` / `type` / `status`，没有栈归属。所以
+`performance.markResourceTiming` 那条事件，从 trace 上看不出是 undici 调的（真实情况）
+还是样本调的。v1.4.1 那次的误诊根子就在这里 —— 读 trace 的人被迫自己猜调用方，
+猜错了要花一轮才能纠正。
+最小改法：事件加 `caller`（取 `new Error().stack` 的第二帧，只留文件基名 + 函数名）。
+改动会动 19 个样本的回归基线，必须单独提交。
+
+---
+
+## P1 · 会误导使用者
 
 **B1 · `health_check` 硬编码 REA 工具数与版本。**
 `apps/mcp-server/src/index.mjs:121` 写死 `toolCount: '66 (gateway)'` 与
@@ -61,31 +98,25 @@
 与 `.env.example` 的 `JS_RUNTIME_PORT` 描述的是一个并不存在的常驻服务。
 要么删脚本与端口声明，要么真写一个 server —— 现状最糟：配置在描述虚构的运行形态。
 
-**B3 · 报告不区分实测与推断。**
-`apps/report-engine/src/index.mjs` 通篇只渲染 analysis 的四段产物，
-`summary.sandbox` / `job_assigned` / `truncated` / `oversize_events` 一个都没进报告。
-读者看到「状态：completed」，看不到「哪个沙箱、有没有被截断」。
+**B3 · 报告仍然不渲染隔离状态与截断计数。**
+本轮修掉了「手搓 summary」（`duration_ms` 写死 0 那条），并加了契约告警；
+但 `summary.sandbox` / `job_assigned` / `oversize_events` 仍未进报告。
+读者看到「状态：completed」，看不到「哪个沙箱、有没有被截断、丢了几条超限事件」。
 
-**B7 · 四个样本稳定失败，且是设计使然 —— 但没有一处文档说明。**
-本轮逐个复跑 19 个样本，结果与改动前完全一致（`git stash` 前后对照）：
+**B7 · 三个样本稳定失败，且是设计使然 —— 但没有一处文档说明。**
 
 | 样本 | 状态 | 真实原因 |
 |---|---|---|
 | `crash-tree.mjs` | failed | `spawn` 被 broker 以 `mode_deny` 拒绝，样本把拒绝当致命错误 |
 | `process-tree.mjs` | failed | 同上 |
 | `mem-pressure.mjs` | failed | Job Object 内存上限生效，`Buffer.alloc` 抛 `RangeError: Failed to allocate memory` |
-| ~~`net-fetch-probe.mjs`~~ | ~~failed~~ → **completed** | 已修：根因不在 net-observer（`mode: off` 时它根本不装钩子），在 proxy-observer 用纯假对象顶替了 `performance`。见下 |
+| ~~`net-fetch-probe.mjs`~~ | ~~failed~~ → **completed** | 已修：根因不在 net-observer（`mode: off` 时它根本不装钩子），在 proxy-observer 用纯假对象顶替了 `performance` |
 
 前三个是**预期拒绝**，fast-fail 语义正确；但它们出现在 `run-one` 里与真失败长得一样。
-`net-fetch-probe` 那条不是设计使然，是真 bug：`packages/net-observer/src/index.mjs:122-136`
-只在 `passthrough` 分支把原生 `performance` 还回去，而 `mode: off`（默认）时**不装任何钩子**，
-所以恢复逻辑压根没跑；真正的肇事者是 `packages/proxy-observer/src/index.mjs` 把
-`globalThis.performance` 换成了纯假 Proxy，undici 在响应结束时调
-`performance.markResourceTiming()` 落到白名单外那条分支、拿到 `undefined` 就崩。
-**已修**：proxy-observer 现在把原生 `performance` 上真实存在的成员转发给真实现，并记
-`hint: 'native passthrough'`；原生也没有的成员仍记 `missing`。回归后该样本 `completed`（ev=2）。
 
-### P2 · 工程卫生
+---
+
+## P2 · 工程卫生
 
 **C1 · `apps/report-engine` 仍无 `package.json`。** 根 `workspaces` 声明 `apps/*`，
 这个无名字目录会被收进 workspace。其余 5 个 apps 子包都有。
@@ -100,23 +131,20 @@
 
 ## 排期建议
 
-1. **先做 A5 的取舍**（删声明 / 或接执行链）。它决定 README 里「策略」这两个字到底指什么：
-   今天 `deny: ["network_egress"]` 没有任何执行者，网络实际由 `net.mode` 管、默认 `off`。
-   要么把 `deny` 接进执行链（先定义谁在哪一步被拦，算架构改动），要么删掉它并在 README
-   明写「策略里没有网络维度」。`net-fetch-probe` 的崩溃与此无关，已单独修完。
-2. **B6 + B3 一起做**：给 summary/result 写真校验，并让报告把隔离状态与是否截断渲染出来。
-   这两条合起来才让「报告说了什么」与「实际发生了什么」对得上。
+1. **D1（事件加 `caller`）**。它是本轮唯一还开着、且直接让结论出错的 P0 ——
+   没有归属，读 trace 的人就只能猜，猜错了要花一轮纠正。会动 19 个样本的基线，单独提交。
+2. **B5（把 `reviewRequired: true` 接进网关那一跳）**。审核打出来没人消费，
+   等于告诉了使用者一件没发生的事。
 3. **B1 + B2 一起做**：都是「配置声明了一个不存在的形态」，一次改完。
-4. **C1 一行补上**，顺手。
-5. **v3.0.0 isolate-low 排在以上之后**。它只买到写隔离（见
-   [`design-v2.0.0-isolation.md`](./design-v2.0.0-isolation.md) §9），
-   优先级低于「现有结论对不对」。v3.1.0 的 AppContainer 收益更窄，
-   且 Node 在 AC 下起不来，暂缓。
+4. **B3 剩下的三格 + A5 的报告侧标注**（`enforced-by` / `declared-only`）一起做，同属「报告要能自证」。
+5. **C1 一行补上**，顺手。
+6. **v3.0.0 isolate-low 冻结**（见上「已评估、不做」）。它只买到写隔离，
+   优先级低于「现有结论对不对」。
 
 ---
 
 ## 怎么看这份清单
 
 每条都附了文件与行号。行号会随重构漂移，检索关键词比行号可靠：
-`policy.deny`、`'66 (gateway)'`、`createServer`、`parse(s) { return s; }`、
-`markResourceTiming`。
+`policy.deny`、`'66 (gateway)'`、`createServer`、`missingApisFromEvents`、
+`summaryProblems`、`markResourceTiming`、`contract_ok`。

@@ -56,7 +56,7 @@ $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ## Quick start
 
 ```bash
-# unit tests (136 specs across 16 files)
+# unit tests (145 specs across 17 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
@@ -177,6 +177,13 @@ with a marker line, the parent counts those markers, and `summary.json` reports 
 next to `truncated`. A shrinking trace and a truncated one therefore look different.
 `config/policy.json` allows four mock operations and denies `exec_system_command`,
 `read_arbitrary_file`, and `network_egress`; `reviewRequired: true` means nothing is applied un-reviewed.
+
+That `deny` list is an **audit vocabulary, not an enforcement path**. The policy engine reviews
+suggestions *after* a run, so the three denied actions are stopped earlier and elsewhere: system
+commands by the child broker's `spawn.mode`, arbitrary file reads by the Node permission model's
+read allow-list, and network egress by `net.mode` (default `off`) plus the net observer. Reading `deny` as
+"the policy engine blocks these" is the mistake this paragraph exists to prevent: the engine never
+sees a running sample, and a report that says otherwise would claim enforcement it does not perform.
 
 ### Secrets and `.env`
 

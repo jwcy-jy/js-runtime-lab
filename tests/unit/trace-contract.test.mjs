@@ -165,7 +165,12 @@ test('callerBreakdown: 按来源计数，没有 caller 的事件归到 <none> �
 test('端到端：真跑一个样本，summary.json 与 result.json 都过 schema，missing_apis 与 events 一致', async (t) => {
   const { runTask } = await import('../../apps/runtime-host/src/index.mjs');
   const { probeSandbox } = await import('../../apps/runtime-host/src/sandbox/runner.mjs');
-  if (!(await probeSandbox())) { t.skip('sandbox unavailable on this machine'); return; }
+  // probeSandbox() 从来不返回布尔值，它返回 { available, reason }。
+  // 用真值判断会让这条测试在非 Windows 上照跑：拿到 0 个事件，再在下面断言失败。
+  // CI 的 ubuntu 两格就是这么红的（run 46576892187 / 46578042257）。
+  const sandbox = await probeSandbox();
+  assert.equal(typeof sandbox.available, 'boolean', 'probeSandbox must return { available: boolean }');
+  if (!sandbox.available) { t.skip('sandbox unavailable here: ' + sandbox.reason); return; }
 
   const cfg = JSON.parse(await readFile(path.join(ROOT, 'config/default.json'), 'utf8'));
   const sample = path.join(ROOT, 'samples/authorized/read-navigator.mjs');

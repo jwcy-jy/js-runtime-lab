@@ -63,15 +63,26 @@ export function createObserver(opts) {
               emit(target, property, 'function_call', 'observed', { args: args.map(String) });
               return dv.apply(this, args);
             };
-          } else {
-            emit(target, property, 'property_read', 'observed', { value: isSensitive(dv) ? '[REDACTED]' : dv });
-            t[property] = dv;
+            return t[property];
           }
-        } else {
-          const v = t[property];
-          emit(target, property, 'property_read', 'observed', { value: isSensitive(v) ? '[REDACTED]' : typeof v });
+          // 白名单里有、但 env-core 没给值（dv === undefined）时绝不能记 observed：
+          // summary.missing_apis 靠 status === 'missing' 过滤，记成 observed 等于告诉
+          // 调用方「这个 API 已补」，补环境建议会少算一条，而且报告里看不出来。
+          if (dv === undefined) {
+            emit(target, property, 'property_read', 'missing', { hint: 'whitelisted but no default value' });
+            return undefined;
+          }
+          emit(target, property, 'property_read', 'observed', { value: isSensitive(dv) ? '[REDACTED]' : dv });
+          t[property] = dv;
+          return dv;
         }
-        return t[property];
+        const v = t[property];
+        if (v === undefined) {
+          emit(target, property, 'property_read', 'missing', { hint: 'value is undefined' });
+          return undefined;
+        }
+        emit(target, property, 'property_read', 'observed', { value: isSensitive(v) ? '[REDACTED]' : typeof v });
+        return v;
       },
       set(t, property, value) {
         if (typeof property === 'string') {

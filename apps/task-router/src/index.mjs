@@ -27,13 +27,21 @@ export function decide(file, opts = {}) {
 }
 
 // 不做无限重试：最多 retryLimit 次，失败后转人工复核。
+// 额度必须落在返回函数内部：原先 attempts 声明在外面，跨调用共享同一个计数器，
+// 第一次跑完就耗尽，第二次起 while 一次都不进、函数没有 return，调用方拿到
+// undefined 会当成「跑完了没结果」——比抛错更难查。
+// 耗尽时一律返回带 error 的对象，任何路径都不返回 undefined。
 export function withRetryLimit(run, retryLimit = 1) {
-  let attempts = 0;
+  const limit = Number.isInteger(retryLimit) && retryLimit > 0 ? retryLimit : 1;
   return async function(...args) {
-    while (attempts < retryLimit) {
+    let attempts = 0;
+    let lastError = null;
+    while (attempts < limit) {
       attempts++;
       try { return await run(...args); }
-      catch (e) { if (attempts >= retryLimit) return { error: e.message, humanReview: true }; }
+      catch (e) { lastError = e; }
     }
+    const message = (lastError && lastError.message) || String(lastError || 'retry limit reached');
+    return { error: message, attempts, humanReview: true };
   };
 }

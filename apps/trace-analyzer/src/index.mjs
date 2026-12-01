@@ -14,11 +14,20 @@ export async function analyze(traceDir) {
   const inferences = [];
   const recommendations = [];
 
-  observations.push('共 ' + events.length + ' 个事件；' + summary.missing_apis.length + ' 个缺失 API。');
+  // summary.json 是磁盘文件：可能来自旧版本任务、被截断、被手工编辑。
+  // 分析器不能因为输入缺字段就崩 —— 那会把「数据不全」伪装成「样本异常」。
+  const missingApis = Array.isArray(summary.missing_apis) ? summary.missing_apis : [];
+  observations.push('共 ' + events.length + ' 个事件；' + missingApis.length + ' 个缺失 API。');
+  if (!Array.isArray(summary.missing_apis)) {
+    observations.push('summary.missing_apis 缺失或不是数组，已按空处理；结论可能不完整。');
+  }
   if (summary.truncated) observations.push('trace 被截断（超上限），结论可能不完整。');
 
   for (const [key, meta] of Object.entries(missing)) {
-    const [target, property] = key.split('.');
+    // 属性名本身可能带点（location.host.name 之类），只能切第一个点。
+    const dot = key.indexOf('.');
+    const target = dot === -1 ? key : key.slice(0, dot);
+    const property = dot === -1 ? '' : key.slice(dot + 1);
     observations.push('缺失 ' + key + '：被读取 ' + meta.count + ' 次。');
     derivations.push('样本依赖 ' + key + '，但当前 ' + summary.env_version + ' 环境未提供。');
     inferences.push(key + ' 是补环境候选。');

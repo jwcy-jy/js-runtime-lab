@@ -1,9 +1,9 @@
 #!/bin/sh
-# 推 origin/main 之前先跑一遍完整检查。
+# 推任何分支之前先跑一遍完整检查。
 #
-# 为什么需要：2026-12-01 连着三次把红的提交推上 main（f9ccb07 / af6b4ed / 085e92f），
-# 每次都是先 push、再等 CI 报错、再补一次提交。GitHub 分支保护的 enforce_admins 是
-# false，对仓库 owner 完全放行，所以能拦住自己的只有本地这一道。
+# 为什么需要：2026-12-01 连着三次把红的提交推上 main（f9ccb07 / af6b4ed / 085e92f）。
+# 现在分支保护已把 enforce_admins 打开，直推 main 会被 GitHub 拒绝；但 PR 的四格 CI
+# 一轮要 3–5 分钟，能在本地先发现的问题不该花那一轮。
 #
 # 这个脚本只依赖命令的退出码，不解析 node --test 的任何输出文本 ——
 # 默认 reporter 在 TTY 与管道下打印的东西不一样（'ℹ skipped 0' vs '# skipped 0'），
@@ -14,13 +14,8 @@
 
 set -e
 
-remote="$1"
-
-# 只拦 origin 的 main；推 tag 与功能分支不拖成这样。
-[ "$remote" = "origin" ] || exit 0
-cat | grep -qE ' refs/heads/main$' || exit 0
-
-echo '[pre-push] 目标是 origin/main，跑完整检查（跳过用 --no-verify）'
+# git 通过 stdin 传来 ref 列表；不读会让写端收到 SIGPIPE。内容本身用不上。
+cat > /dev/null 2>&1 || true
 
 run_step() {
   name="$1"
@@ -39,4 +34,16 @@ run_step 'check-gitignore' node scripts/check-gitignore.mjs
 run_step 'check-licenses'  node scripts/check-licenses.mjs
 run_step 'unit tests'      node --test tests/unit/*.test.mjs
 
-echo '[pre-push] 本地全绿。注意：这台机器跑不到 Linux 那一档，CI 仍可能红。'
+# CI 在 Windows 上跑的那条 demo 断言 sandbox=job-object。Job Object 只存在于 Windows，
+# Linux 那边走的是降级分支（sandbox=unavailable），所以这里只在本机是 Windows 时跑。
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    run_step 'demo (job-object)' node scripts/run-demo.mjs
+    run_step 'demo sandbox field' node -e "const fs=require('fs'),p=require('path');const t=fs.readdirSync('traces').sort().pop();const s=JSON.parse(fs.readFileSync(p.join('traces',t,'summary.json'),'utf8'));if(s.sandbox!=='job-object'){console.error('expected job-object, got '+s.sandbox);process.exit(1)}"
+    ;;
+  *)
+    echo '[pre-push] skip  demo (no Job Object on this platform; CI covers the degraded path)'
+    ;;
+esac
+
+echo '[pre-push] 本地全绿。Linux 那一档仍由 CI 覆盖 —— 合并前看 PR 的四格。'

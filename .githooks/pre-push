@@ -1,0 +1,42 @@
+#!/bin/sh
+# 推 origin/main 之前先跑一遍完整检查。
+#
+# 为什么需要：2026-12-01 连着三次把红的提交推上 main（f9ccb07 / af6b4ed / 085e92f），
+# 每次都是先 push、再等 CI 报错、再补一次提交。GitHub 分支保护的 enforce_admins 是
+# false，对仓库 owner 完全放行，所以能拦住自己的只有本地这一道。
+#
+# 这个脚本只依赖命令的退出码，不解析 node --test 的任何输出文本 ——
+# 默认 reporter 在 TTY 与管道下打印的东西不一样（'ℹ skipped 0' vs '# skipped 0'），
+# 按输出文本判断会在本地和 CI 上得出相反结论。
+#
+# 装法：npm run hooks:install   （= git config core.hooksPath .githooks）
+# 跳过：git push --no-verify     —— 用完请在提交信息里写明原因。
+
+set -e
+
+remote="$1"
+
+# 只拦 origin 的 main；推 tag 与功能分支不拖成这样。
+[ "$remote" = "origin" ] || exit 0
+cat | grep -qE ' refs/heads/main$' || exit 0
+
+echo '[pre-push] 目标是 origin/main，跑完整检查（跳过用 --no-verify）'
+
+run_step() {
+  name="$1"
+  shift
+  if "$@" > /tmp/jrl-pre-push.log 2>&1; then
+    echo "[pre-push] ok    $name"
+  else
+    echo "[pre-push] FAIL  $name"
+    tail -30 /tmp/jrl-pre-push.log
+    exit 1
+  fi
+}
+
+# 三条独立的绿灯：密钥路径、许可、单元测试。只跑最后一条会漏掉前两条。
+run_step 'check-gitignore' node scripts/check-gitignore.mjs
+run_step 'check-licenses'  node scripts/check-licenses.mjs
+run_step 'unit tests'      node --test tests/unit/*.test.mjs
+
+echo '[pre-push] 本地全绿。注意：这台机器跑不到 Linux 那一档，CI 仍可能红。'

@@ -3,6 +3,9 @@
 import { readFile } from "node:fs/promises";
 import { AnalysisSchema } from "../../trace-schema/src/index.mjs";
 
+// 执行归属表与 README 那段散文读同一份数据：散文会漂，报告不能跟着漂。
+export { ENFORCEMENT, enforcementFor, enforcementLabel } from './enforcement.mjs';
+
 let DEFAULT_POLICY = null;
 
 export async function loadPolicy(file) {
@@ -68,6 +71,12 @@ export function reviewOutcome(analysis, policy = DEFAULT_POLICY) {
     pass: review.pass,
     reviewRequired: review.reviewRequired,
     applied: false,
+    // 策略里声明过的动作，与「这次实际出现的建议」分开列。
+    // 读者最容易犯的错是看到 allow / deny 就以为有人按它执行 —— 所以两张表都要在。
+    declared: {
+      allow: (policy && policy.allow) || [],
+      deny: (policy && policy.deny) || [],
+    },
     allowed,
     denied: decisions.length - allowed,
     decisions,

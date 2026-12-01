@@ -60,6 +60,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **The report states the isolation it ran under, and who enforces each action.**
+  Two things the runtime already knew never reached the page. `summary.json` has carried
+  `sandbox` / `job_assigned` / `oversize_events` since the Job Object work (and `trace-schema`
+  validates them), but `renderReport()` printed only status, version, count, duration and
+  `truncated` — so "completed" read the same whether the run happened under `KILL_ON_JOB_CLOSE` or
+  with no boundary at all. Separately, `reviewRequired: true` was consumed by the gateway but never
+  by the report, leaving no way to tell a suggestion that had been cleared from one that had merely
+  been listed. The report now opens with the three isolation fields (an absent field renders as
+  `_未记录_`, not as `false`) and closes with an enforcement table: every action is marked
+  `enforced-by <layer>` or `declared-only`. The table is driven by `ENFORCEMENT` in
+  `packages/policy-engine/src/enforcement.mjs`, the same data the README paragraph describes, so the
+  prose and the report cannot drift apart. The three `deny` entries resolve to the child broker's
+  `spawn.mode`, the permission model's read allow-list, and `net.mode` + the net observer; the four
+  mock actions are `declared-only`, because nothing applies a mock — a person edits the shim set.
+  Unknown actions are also `declared-only`: an unrecognised action must not read as enforced.
 - **The repository no longer ships this machine's paths and account name.** A scan of every tracked
   file turned up one place where an absolute path and a Windows user name travelled together:
   `tests/manual/p0/p01-standalone.sh` hard-coded both a specific Node build and the checkout root,

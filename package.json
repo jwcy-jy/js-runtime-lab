@@ -20,6 +20,7 @@
     "net:block": "node scripts/net-observe.mjs --mode=block --allow=example.com",
     "check:gitignore": "node scripts/check-gitignore.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",
+    "hooks:install": "git config core.hooksPath .githooks",
     "test": "node scripts/check-gitignore.mjs && node scripts/check-licenses.mjs && node --test tests/unit/*.test.mjs"
   },
   "dependencies": {}

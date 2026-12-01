@@ -67,6 +67,31 @@ rather than boundary enforcement, will be closed.
 - Do not commit generated `traces/` or `reports/` contents, editor state, or any local config.
 - Commit messages: `feat:`, `fix:`, `docs:`, `test:`, `chore:` followed by an imperative summary.
 
+## main stays green
+
+`main` is the branch people clone, so the rules here are narrower than on a scratch branch.
+
+1. **Run the whole check, not the part you touched.** `npm test` runs the secret-path guard, the
+   licence guard, and every unit test. `node --test <one file>` proves one file.
+2. **A green local run is not a green `main`.** The matrix covers Linux and Windows, and the Job
+   Object sandbox only exists on Windows, so the other platform's branch never executes on your
+   machine. A change touching `probeSandbox()`, a skip condition, or anything under
+   `apps/runtime-host/src/sandbox/` should be assumed to break the other platform until a run says
+   otherwise.
+3. **Install the local gate.** `npm run hooks:install` points `core.hooksPath` at `.githooks/`,
+   whose `pre-push` runs all three checks before anything reaches `origin/main`. GitHub's branch
+   protection does not help: it is configured with `enforce_admins: false`, so the repository owner
+   pushes straight through it.
+4. **Wait for the run you triggered.** Check the workflow run for the commit you pushed, not the
+   previous one. A fix you have not watched pass is a guess.
+5. **Fix forward; do not rewrite history.** A red commit followed by its fix is an auditable trail.
+   Rewriting hides which change was actually wrong and breaks the `CHANGELOG.md` compare links that
+   point at real commits.
+6. **Tags only on green commits.** A tag is what people pin to.
+
+Recovery order: read the failing step's log, reproduce the smallest failing case locally, fix the
+cause rather than the assertion, push, then confirm the new run is green before calling it fixed.
+
 ## Licensing of contributions
 
 By opening a pull request you agree that your contribution is licensed under the project's MIT

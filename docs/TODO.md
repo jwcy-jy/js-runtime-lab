@@ -1,7 +1,7 @@
 # 待办与基线
 
-最后更新：2026-12-02 · 基线 `7b63bbc` · 单元测试 **205 条：203 pass / 0 fail / 2 skipped**（24 文件）。
-Linux 侧实测（Kali，bwrap 0.13.1 + cgroup v2）：**205 条全 pass、0 skip**，`run-demo` 严格模式退出 0、
+最后更新：2026-12-02 · 基线 `043872c` · 单元测试 **226 条：224 pass / 0 fail / 2 skipped**（26 文件）。
+Linux 侧实测（Kali，bwrap 0.13.1 + cgroup v2）：**226 条全 pass、0 skip**，`run-demo` 严格模式退出 0、
 `run-one crash-tree` 退出 3、`mem-pressure` 判为 `expected_failure`。Windows 上那 2 条 skip 是 bwrap 端到端，
 没有命名空间可测 —— skip 不是通过，它只说明这一次没测。
 
@@ -83,6 +83,12 @@ README 那段读的是同一份事实 —— 散文与报告不再各说一套�
 那份 §9 的实测记录**保留**，性质从「v3.0.0 的前置取证」变成「我们试过、并且知道为什么不做」。
 它值钱的地方正是挡住下一轮有人再问一遍。
 
+**已写进 README（`## Deliberately not built`，043872c 之后）。** 冻结不能只活在 TODO 里：
+TODO 是内部账本，而「为什么没有低完整性子进程」是**使用者**会问的问题，答案必须在他们读的地方。
+README 那段带的是数字而不是结论 —— 低 IL 下 `win.ini` 与仓库 manifest 读出来逐字节相同、
+两个 `fetch` 目标都 200、`runas /trustlevel` 三档全 exit 1、AppContainer 里 Node 死在
+`lstat 'D:\'`。同时点明它对本仓库是空转：`spawn.mode: deny` 之下非 Node 子进程根本起不来。
+
 ---
 
 ## P0 · 会让人把没做的事当成做了
@@ -118,19 +124,25 @@ _（B1 与 B2 已于本轮修掉，见「已修」表。B1 的实质不是数字
 **C4 · 每个任务起一次 PowerShell 的固定开销没有复测。** 第一版实测 4 个 1200 ms 样本
 串行墙钟 14915 ms（理论 4.8 s）。改动不涉及这里，数字应按原样看待，未复测。
 
-**C3 剩余 · 仍然零测试的模块：** `apps/mcp-server` 的 JSON-RPC 主循环、三个 adapter
-（`packages/adapters/dsh-mcp` / `rea-gateway` / `rea-v8-inspector`）。
-`sandbox/runner` 已由 `tests/unit/sandbox-provider.test.mjs` 覆盖（provider 三值、argv 顺序、
-isolation 四键、端到端两条），`policy-engine` / `report-engine` / `mcp-server health` 也各有测试
-（`policy-review` 6 条 / `report-render` 11 条 / `mcp-health` 8 条）。
+**C3 · 已清零。** 最后一个零测试模块是 `apps/mcp-server` 的 JSON-RPC 主循环：它不是没写测试，
+是**没法**写 —— `handle()` 住在 `index.mjs` 里，而那个文件在模块作用域 `await` config-loader、
+挂 `stdin` 监听、往 `stdout` 写，import 它等于启动一个网关进程。本轮把协议分支剥到
+`apps/mcp-server/src/rpc.mjs`（`createHandler({ healthCheck, loadState, saveState, invokeTool })`，
+四件有副作用的事全注入），`tests/unit/mcp-rpc.test.mjs` 12 条；三个 adapter 由
+`tests/unit/adapters.test.mjs` 9 条覆盖。总数 **205 → 226**（24 → 26 文件）。
+
+> 主循环最要紧的一条不是分支覆盖，是**顺序**：未知能力组必须在 `saveState` 之前返回 `-32602`，
+> 否则一次测试就会改写 `config/mcp-state.json` —— 那个文件被 `.gitignore:23` 忽略，
+> 写坏了 git 不会给任何提示。`activate_tool_group 未知组` 那条断言的就是「`saved` 仍为空」。
 
 ---
 
 ## 排期建议
 
-1. **C3 剩余**：`mcp-server` 主循环、三个 adapter 仍无测试（`sandbox/runner` 已由 `tests/unit/sandbox-provider.test.mjs` 覆盖：provider 三值、argv 顺序、isolation 四键、端到端两条）。
-2. **v3.0.0 isolate-low 冻结**（见上「已评估、不做」）。它只买到写隔离，
-   优先级低于「现有结论对不对」。
+1. ~~C3 剩余~~ —— 已清零，见 P2。
+2. ~~v3.0.0 isolate-low 冻结~~ —— 已写进 README 的 `## Deliberately not built`（详见下条）。
+
+排期为空。剩下的都是**新的**判断，不是欠账：没有一条已知缺陷挂着。
 
 ---
 

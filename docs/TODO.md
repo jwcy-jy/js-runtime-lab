@@ -1,6 +1,9 @@
 # 待办与基线
 
-最后更新：2026-12-01 · 基线 `f80a7d7` · 单元测试 **192 pass / 0 fail**（24 文件）
+最后更新：2026-12-02 · 基线 `7b63bbc` · 单元测试 **205 条：203 pass / 0 fail / 2 skipped**（24 文件）。
+Linux 侧实测（Kali，bwrap 0.13.1 + cgroup v2）：**205 条全 pass、0 skip**，`run-demo` 严格模式退出 0、
+`run-one crash-tree` 退出 3、`mem-pressure` 判为 `expected_failure`。Windows 上那 2 条 skip 是 bwrap 端到端，
+没有命名空间可测 —— skip 不是通过，它只说明这一次没测。
 
 这份清单取代 `docs/IMPROVEMENT-PLAN-SANDBOX-EXCLUDED.md`（2026-11-10 的实测快照）。
 那份文档被 `.gitignore:51` 当作内部工作笔记忽略，**不在仓库里**，只在本机保留取证；
@@ -33,6 +36,7 @@
 | CI 红 | `tests/unit/trace-contract.test.mjs:168` 的跳过判据写成 `if (!(await probeSandbox()))`，而 `probeSandbox()` 返回的是 `{available, reason}` —— 对象恒真，于是 ubuntu 两格不跳过、照跑、拿到 0 个事件再断言失败（run 46576892187 / 46578042257）。改为读 `.available` 并把 `reason` 写进 skip 消息 | `tests/unit/trace-contract.test.mjs` · 本轮 |
 | 许可 | 新增 `scripts/check-licenses.mjs`：无 `vendor/` `third_party/`、所有 manifest 只依赖 workspace 包、除 MIT 外不得出现别的许可头。接进 `npm test` 与 CI，紧挨着已有的密钥路径检查 | `scripts/check-licenses.mjs` · `package.json` · `.github/workflows/ci.yml` · 本轮 |
 | B7 | 预期失败从注释变成可判定的机制：`samples/authorized/expectations.json` 每个样本给一组针对 trace 的谓词 + `why` + `disconfirmed_by`；`run-one` 新增第四态退出码 **3**（谓词全中）/ 1（声明没复现，逐条打印未命中的谓词，并明确「在声明被改正前，这算真失败」）/ 1（声明过却跑通了，报 stale declaration）；`scripts/check-expectations.mjs` 静态校验（只读 `status` 的声明直接判错——同状态下换个原因失败会照样命中）并可 `--traces` 用现有 trace 复现。谓词可读字段是白名单（按根字段判），嵌套只允许白名单根下的子路径。实测：crash-tree / process-tree 命中 `spawn_denied>=1` + `byReason.mode_deny>=1` + `error_text` 匹配 `spawn denied: mode_deny`；mem-pressure 命中 `spawn_denied==0` + `error_text` 匹配 `Failed to allocate memory`。**mem-pressure 的 `summary.exceptions` 是空的**（错误只在 result.json 的 `error` 与 stderr 里），所以它的谓词不能用 exceptions | `apps/trace-analyzer/src/expectations.mjs` · `scripts/check-expectations.mjs` · `scripts/run-one.mjs` · `tests/unit/expectations.test.mjs` · 本轮 |
+| Linux 沙箱 | `probeSandbox()` 原来在非 Windows 上直接答 `{available:false, reason:'platform linux not supported'}` —— 也就是「CI 用的那个平台完全没有隔离」，且三个**因为沙箱才失败**的样本在 Linux 上被记成普通失败。新增 `apps/runtime-host/src/sandbox/bwrap.mjs`（`--ro-bind / /` + 一个可写 `--bind` 给 trace 目录、`--unshare-pid --die-with-parent --new-session` 回收整树、`net.mode=off` 时 `--unshare-net`、内存/进程数走 cgroup v2 `systemd-run --user --scope`），`runner.mjs` 改为按平台派发的 provider 分发器，两边返回同一信封，`sandbox` 字段说明这次是谁执行的。`summary.isolation` 记录四个面各自由谁保证（`ro-bind`/`namespace`/`hooks-only`/`systemd-scope`/`unsupported`）；`exit 137` 且有内存上限时状态记 `resource_limit`。实测排除 `prlimit --as`：V8 启动即预留地址空间，150/250/400MB 都在样本加载前就崩。新增 `tests/unit/sandbox-provider.test.mjs` 6 条（4 条纯函数契约任何平台都跑，2 条端到端无 bwrap 则 skip）。见 `docs/run-on-linux.md` | `apps/runtime-host/src/sandbox/bwrap.mjs` · `runner.mjs` · `apps/runtime-host/src/index.mjs` · `packages/trace-schema/src/index.mjs` · `apps/report-engine/src/index.mjs` · 本轮 |
 | C1 | `apps/report-engine` 补上 `package.json`（依赖只有 `@js-runtime-lab/policy-engine`，即 `:4` 实际 import 的那一个）。顺带查出更早的洞：三份 manifest 的 `workspace:*` 是 pnpm/yarn 协议，npm 从首个提交起就不认（`EUNSUPPORTEDPROTOCOL`），而 CI 从不 install、也没有测试解析过 manifest，所以从没被发现。三处改为 `"*"`；新增 `tests/unit/workspace-manifests.test.mjs` 4 条：禁止非 npm 协议、`@js-runtime-lab/*` 必须指向真实目录、npm 离线 `--dry-run` 必须解析整张图、以及一棵写着 `workspace:*` 的 fixture 树必须被拒（护栏要能失败）。实测：修前 `npm install --dry-run` 退出 1，修后退出 0 且 `added 15 packages`；在仓库副本里真跑 `npm install --offline` 后 `npm ls --workspaces --depth=0` 列出 15 个包，`report-engine` 的 policy-engine 显示 `deduped` | `apps/report-engine/package.json` · `apps/runtime-host/package.json` · `apps/trace-analyzer/package.json` · `tests/unit/workspace-manifests.test.mjs` · 本轮 |
 | B5（一部分） | `policy-engine` 新增 `reviewOutcome()`：每条建议带裁决、`applied` 恒为 false、策略读不到时全判 deny。网关 `invoke_tool run_sample` 不再原样透传 `analysis.recommendations` | `packages/policy-engine/src/index.mjs` · `apps/mcp-server/src/index.mjs` · 本轮 |
 
@@ -114,17 +118,17 @@ _（B1 与 B2 已于本轮修掉，见「已修」表。B1 的实质不是数字
 **C4 · 每个任务起一次 PowerShell 的固定开销没有复测。** 第一版实测 4 个 1200 ms 样本
 串行墙钟 14915 ms（理论 4.8 s）。改动不涉及这里，数字应按原样看待，未复测。
 
-**C3 剩余 · 仍然零测试的模块：** `apps/runtime-host/src/sandbox/runner.mjs`、
-`apps/mcp-server` 的 JSON-RPC 主循环、三个 adapter（`packages/adapters/dsh-mcp` /
-`rea-gateway` / `rea-v8-inspector`）。`policy-engine` / `report-engine` / `mcp-server` 的
-health 已有测试（`policy-review` 6 条 / `report-render` 8 条 / `mcp-health` 8 条），
-本行早先的名单已过期。
+**C3 剩余 · 仍然零测试的模块：** `apps/mcp-server` 的 JSON-RPC 主循环、三个 adapter
+（`packages/adapters/dsh-mcp` / `rea-gateway` / `rea-v8-inspector`）。
+`sandbox/runner` 已由 `tests/unit/sandbox-provider.test.mjs` 覆盖（provider 三值、argv 顺序、
+isolation 四键、端到端两条），`policy-engine` / `report-engine` / `mcp-server health` 也各有测试
+（`policy-review` 6 条 / `report-render` 11 条 / `mcp-health` 8 条）。
 
 ---
 
 ## 排期建议
 
-1. **C3 剩余**：`sandbox/runner`、`mcp-server` 主循环、三个 adapter 仍无测试。
+1. **C3 剩余**：`mcp-server` 主循环、三个 adapter 仍无测试（`sandbox/runner` 已由 `tests/unit/sandbox-provider.test.mjs` 覆盖：provider 三值、argv 顺序、isolation 四键、端到端两条）。
 2. **v3.0.0 isolate-low 冻结**（见上「已评估、不做」）。它只买到写隔离，
    优先级低于「现有结论对不对」。
 

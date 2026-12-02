@@ -11,14 +11,29 @@ function renderSandbox(summary, L) {
   if (sandbox === undefined || sandbox === null) {
     L.push('- 沙箱：_未记录_（这份 summary 来自不写该字段的旧版本）');
   } else if (sandbox === 'unavailable') {
-    L.push('- 沙箱：**unavailable** —— 本次运行没有 Job Object 边界，不是「在沙箱里跑过」');
+    L.push('- 沙箱：**unavailable** —— 本次运行没有任何 OS 级边界（既无 Job Object 也无命名空间），不是「在沙箱里跑过」');
   } else {
     L.push('- 沙箱：' + sandbox);
   }
-  const assigned = summary.job_assigned;
-  if (assigned === true) L.push('- Job Object：已挂上（进程树随句柄关闭一起死）');
-  else if (assigned === false) L.push('- Job Object：⚠ 未挂上 —— 子进程不受 ActiveProcessLimit / KILL_ON_JOB_CLOSE 约束');
-  else L.push('- Job Object：_未记录_');
+  // Job Object 只是 Windows 的 provider。Linux 上是 bwrap 命名空间，那里 job_assigned
+  // 永远是 false —— 照旧渲染成「⚠ 未挂上」会把一次正常的 bwrap 执行说成隔离失败。
+  // 所以这一行只在这个 provider 上出现，其余平台读下面那条隔离行。
+  if (sandbox !== 'bwrap') {
+    const assigned = summary.job_assigned;
+    if (assigned === true) L.push('- Job Object：已挂上（进程树随句柄关闭一起死）');
+    else if (assigned === false) L.push('- Job Object：⚠ 未挂上 —— 子进程不受 ActiveProcessLimit / KILL_ON_JOB_CLOSE 约束');
+    else L.push('- Job Object：_未记录_');
+  }
+  // isolation 是每个面「由谁保证」的声明：内核/命名空间给的，还是只装了钩子。
+  // 旧 trace 没有这个字段，所以要写成「未记录」而不是「已隔离」。
+  const iso = summary.isolation;
+  if (iso && typeof iso === 'object') {
+    L.push('- 隔离：写=' + iso.write + '｜进程树=' + iso.pid + '｜网络=' + iso.net + '｜内存=' + iso.memory);
+    if (iso.net === 'hooks-only') L.push('  - 网络那一面只有观测钩子，不是内核断网：出站仍会真发出去，只是被记录。');
+    if (iso.memory === 'unsupported') L.push('  - 内存上限这次没有生效（拿不到 cgroup），不要按「内存被封顶」读结论。');
+  } else {
+    L.push('- 隔离：_未记录_（这份 summary 没有 isolation 字段，别把它读成已隔离）');
+  }
   const over = summary.oversize_events;
   if (typeof over === 'number') {
     L.push('- 超限事件：' + over + ' 个' + (over > 0 ? '（单事件超过字节上限，已在子进程换成标记行，不是丢失）' : ''));

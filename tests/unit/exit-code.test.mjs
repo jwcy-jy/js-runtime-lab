@@ -31,19 +31,27 @@ function runDemo(extraEnv) {
   });
 }
 
-// 一个确定不存在的 powershell 路径：probeSandbox() 会 spawn 失败，
-// runInSandbox() 因此返回 sandbox:'unavailable'，任务状态变 failed。
+// 让 probeSandbox() 这一次一定失败。两个平台失败的方式不同，所以要分别指向
+// 自己那个 provider 的入口，而不是把 Windows 的 powershell 路径当成通用开关：
+//   win32 -> JRL_POWERSHELL 指一个不存在的 exe（探测 spawn 失败）
+//   linux -> JRL_BWRAP 指一个不存在的可执行文件（探测 spawn 失败）
+// 这个测试测的是「沙箱不可用时 demo 必须非零退出」，不是「某条路径不存在」，
+// 所以断言一个字都不用改。
 const MISSING_PS = path.join(ROOT, 'tests/fixtures/__no_such_powershell__.exe');
+const MISSING_BWRAP = path.join(ROOT, 'tests/fixtures/__no_such_bwrap__');
+const UNAVAILABLE_ENV = process.platform === 'linux'
+  ? { JRL_BWRAP: MISSING_BWRAP }
+  : { JRL_POWERSHELL: MISSING_PS };
 
 test('demo exits non-zero when the sandbox is unavailable', async () => {
-  const r = await runDemo({ JRL_POWERSHELL: MISSING_PS });
+  const r = await runDemo(UNAVAILABLE_ENV);
   assert.equal(r.code, 1, 'expected exit 1, got ' + r.code + '\nstdout:\n' + r.stdout + '\nstderr:\n' + r.stderr);
   assert.match(r.stdout, /task status: failed/, 'demo should report a failed task');
   assert.match(r.stderr, /sandbox_unavailable/, 'demo should name the sandbox as the reason');
 });
 
 test('demo exits zero when degraded mode is explicitly allowed', async () => {
-  const r = await runDemo({ JRL_POWERSHELL: MISSING_PS, JLR_ALLOW_DEGRADED: '1' });
+  const r = await runDemo(Object.assign({}, UNAVAILABLE_ENV, { JLR_ALLOW_DEGRADED: '1' }));
   assert.equal(r.code, 0, 'expected exit 0 in degraded mode, got ' + r.code + '\nstderr:\n' + r.stderr);
   assert.match(r.stderr, /JLR_ALLOW_DEGRADED=1/, 'degraded run must say so on stderr');
   assert.match(r.stderr, /degraded path/, 'degraded run must be labelled as the degraded path');

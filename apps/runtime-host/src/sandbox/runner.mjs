@@ -1,5 +1,11 @@
-// Sandbox Runner: 把 Node 子进程放进 Windows Job Object 执行。
+// Sandbox Runner: 把 Node 子进程放进 OS 级沙箱执行。
 // 对应审计缺陷 D-02（进程树逃逸）与整改方案 D-01（OS 级隔离）。
+//
+// 两个 provider，语义相同、实现不同，按平台派发：
+//   win32  -> job-object：job-host.ps1 + Job Object（下面这套，含它专属的约束 1/2）
+//   linux  -> bwrap     ：bubblewrap 命名空间，见 ./bwrap.mjs 的文件头
+// 两边都返回同一个信封，`sandbox` 字段说明这一次究竟由谁执行；
+// 一个都没有时 `sandbox: "unavailable"` —— 不静默降级成裸 spawn。
 //
 // 关键实现约束（实测得出，勿改）:
 //  1. spawn 必须用 stdio:'ignore'。本环境下父进程若在沙箱 Job 内，
@@ -14,6 +20,7 @@ import { readFile, unlink, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { probeBwrap, runInBwrap } from './bwrap.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const JOB_HOST = path.join(__dirname, 'job-host.ps1');
@@ -25,11 +32,32 @@ function readTextSafe(file) {
   return readFile(file, 'utf8').then((s) => s).catch(() => null);
 }
 
-/** 探测 Job Object 宿主是否可用（结果缓存）。 */
+/**
+ * 探测当前平台的沙箱 provider 是否可用（结果缓存）。
+ *
+ * 返回值里 `provider` 说明是谁在提供隔离：`job-object` / `bwrap` / `none`。
+ * 调用方判断可用性一律读 `.available`，不要把这个对象当布尔用 —— 对象恒真，
+ * 这正是 ubuntu 上 CI 连红两轮的成因（见 docs/TODO.md「CI 红」）。
+ */
 export async function probeSandbox() {
   if (cachedAvailability) return cachedAvailability;
+  if (process.platform === 'linux') {
+    const b = await probeBwrap();
+    cachedAvailability = {
+      available: b.available === true,
+      provider: b.available ? 'bwrap' : 'none',
+      version: b.version,
+      memoryScope: b.memoryScope,
+      reason: b.reason || b.memoryScopeReason,
+    };
+    return cachedAvailability;
+  }
   if (process.platform !== 'win32') {
-    cachedAvailability = { available: false, reason: 'platform ' + process.platform + ' not supported' };
+    cachedAvailability = {
+      available: false,
+      provider: 'none',
+      reason: 'platform ' + process.platform + ' not supported',
+    };
     return cachedAvailability;
   }
   const hostOk = await readTextSafe(JOB_HOST).then((s) => s !== null);
@@ -46,7 +74,12 @@ export async function probeSandbox() {
   } else if (probe.exitCode !== 0) {
     cachedAvailability = { available: false, reason: 'powershell probe exit=' + probe.exitCode };
   } else {
-    cachedAvailability = { available: true, powershellVersion: (probe.stdout || '').trim(), jobHost: JOB_HOST };
+    cachedAvailability = {
+      available: true,
+      provider: 'job-object',
+      powershellVersion: (probe.stdout || '').trim(),
+      jobHost: JOB_HOST,
+    };
   }
   return cachedAvailability;
 }
@@ -107,6 +140,24 @@ export async function runInSandbox(opts) {
   const activeProcessLimit = o.activeProcessLimit || 0;
   const cancelFile = o.cancelFile || '';
   const env = o.env || process.env;
+
+  // provider 派发。traceDir 与 netMode 只有 bwrap 用得上：命名空间里唯一可写的
+  // 是 trace 目录，网络默认整段切断 —— 这两条在 Job Object 上由别的东西保证，
+  // 所以它们不是可选装饰，而是 bwrap 侧不降级的前提。
+  const chosen = await probeSandbox();
+  if (chosen.provider === 'bwrap') {
+    return runInBwrap({
+      node,
+      args,
+      timeoutMs,
+      memoryLimitMb,
+      activeProcessLimit,
+      env,
+      traceDir: o.traceDir,
+      cwd: o.workDir,
+      netMode: o.netMode,
+    });
+  }
 
   if (!node) {
     return {

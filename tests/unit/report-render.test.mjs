@@ -57,6 +57,33 @@ test('沙箱不可用时报告必须说出来，而不是留空', async (t) => {
   assert.match(md, /Job Object：⚠ 未挂上/);
 });
 
+test('bwrap 不是 Job Object：Linux 上不许把 job_assigned=false 读成隔离失败', async (t) => {
+  // 这一条来自真实误读风险：bwrap 没有 Job Object，job_assigned 永远是 false。
+  // 如果照旧渲染成「⚠ 未挂上」，一次正常的 Linux 执行会被报告说成没隔离。
+  const md = await render(baseSummary({ sandbox: 'bwrap', job_assigned: false,
+    isolation: { write: 'ro-bind', pid: 'namespace', net: 'namespace', memory: 'systemd-scope' } }), baseAnalysis(), null, t);
+  assert.match(md, /- 沙箱：bwrap/);
+  assert.doesNotMatch(md, /Job Object/, 'bwrap 跑出来的报告里不该出现 Job Object 那一行');
+  assert.match(md, /隔离：写=ro-bind｜进程树=namespace｜网络=namespace｜内存=systemd-scope/);
+});
+
+test('isolation 四个面逐条渲染，钩子与缺 cgroup 各自有话说', async (t) => {
+  const md = await render(baseSummary({ sandbox: 'bwrap', job_assigned: false,
+    isolation: { write: 'ro-bind', pid: 'namespace', net: 'hooks-only', memory: 'unsupported' } }), baseAnalysis(), null, t);
+  // 只装钩子不等于断网，内存上限没生效不等于被封顶 —— 两句都得说出来，
+  // 否则报告读者会把「记录了」当成「拦住了」。
+  assert.match(md, /网络=hooks-only/);
+  assert.match(md, /只有观测钩子，不是内核断网/);
+  assert.match(md, /内存=unsupported/);
+  assert.match(md, /内存上限这次没有生效/);
+});
+
+test('没有 isolation 字段的旧 trace 写「未记录」，不许沉默', async (t) => {
+  const md = await render(baseSummary(), baseAnalysis(), null, t);
+  assert.match(md, /隔离：_未记录_/);
+  assert.match(md, /别把它读成已隔离/);
+});
+
 test('旧 summary 缺字段时写「未记录」，不写成 0 或「否」', async (t) => {
   const s = baseSummary();
   delete s.sandbox; delete s.job_assigned; delete s.oversize_events;

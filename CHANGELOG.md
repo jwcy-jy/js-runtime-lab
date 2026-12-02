@@ -8,6 +8,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Linux has a real sandbox provider now: bubblewrap, not a degraded path.** Until now
+  `probeSandbox()` answered `{ available: false, reason: 'platform linux not supported' }` and every
+  Linux run was the degraded path — the platform the ubuntu CI jobs use had no containment at all, and
+  three samples that fail *because* the sandbox stops them were recorded as ordinary failures.
+  `apps/runtime-host/src/sandbox/bwrap.mjs` is the peer of `job-host.ps1`: `--ro-bind / /` with one
+  writable `--bind` for the trace directory, `--unshare-pid --die-with-parent --new-session` for
+  whole-tree reclamation, `--unshare-net` while `net.mode` is `off`, and cgroup v2
+  (`systemd-run --user --scope`) for the memory and task caps. `runner.mjs` became a provider
+  dispatcher: both platforms return the same envelope, and `sandbox` says which one ran the sample.
+  The host records `status: resource_limit` when a run dies at `exit 137` with a memory cap in force.
+  `summary.isolation` now states, per face, what actually provides it (`ro-bind` / `namespace` /
+  `hooks-only` / `systemd-scope` / `unsupported`) — a run under observer hooks is not a run under a
+  kernel boundary, and the trace has to distinguish them. `prlimit --as` was rejected after measuring:
+  V8 reserves address space at startup, so 150/250/400MB all killed node before the sample loaded.
+  See `docs/run-on-linux.md`.
 - **An expected failure is now a claim that can be wrong, not a label that can be applied.** Three
   samples (`crash-tree`, `process-tree`, `mem-pressure`) fail on purpose, and until now nothing
   distinguished them from a sample that broke. `samples/authorized/expectations.json` states, per
@@ -32,6 +47,26 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A sandbox that never started no longer reads like a sample that failed.** The bwrap provider ran
+  `systemd-run` with the *sample's* curated environment, which carries no `XDG_RUNTIME_DIR` or
+  `DBUS_SESSION_BUS_ADDRESS`; the launcher therefore exited 1 with "Failed to connect to user scope bus",
+  and every Linux task came back `failed, exit_code 1, total_events 0` while the probe — run with the real
+  environment — reported `memoryScope: true`. The launcher now builds its own environment, and its stderr
+  is filed as `sandbox_read_error: isolation launcher failed`, never as the sample's verdict.
+- **Expected-failure declarations can name a mechanism per provider.** `mechanism_by_sandbox` holds one
+  predicate list per provider, because the two really do stop a sample differently: the Job Object makes
+  `Buffer.alloc` throw (`failed`, `exit 1`), a cgroup SIGKILLs the process (`resource_limit`,
+  `exit 137`). One shared list matched neither platform. A provider with no branch counts as a real
+  failure rather than "not applicable", so moving to a new platform makes the declaration red instead of
+  silently empty.
+- **A trace records which sample produced it.** `summary.sample` and `result.sample` carry the file name,
+  and `scripts/check-expectations.mjs --traces` replays a declaration only against traces whose
+  `summary.sample` matches. It used to guess by directory name; `demo-<ms>` directories carry none, so a
+  `completed` trace from a different sample could be read as proof that an expected failure had gone
+  stale.
+- **The sandbox-unavailable regression test works on both platforms.** It forced the failure by pointing
+  `JRL_POWERSHELL` at a missing file, which says nothing on Linux; `JRL_BWRAP` is the same lever on the
+  bwrap side.
 - **The workspace manifests are resolvable by npm.** Every internal dependency was written as
   `workspace:*`, which is the pnpm / yarn protocol; npm has never supported it and answers
   `EUNSUPPORTEDPROTOCOL`. So `npm install` could not succeed in this repository at any point since
@@ -86,6 +121,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **"Not measured" is now its own outcome, in `run-one` and in the trace replay.** On a machine
+  without a sandbox, every predicate in `expectations.json` fails to match — `sandbox` reads
+  `unavailable`, `exit_code` is null, there are no events — so the B7 machinery reported each declared
+  sample as `unexpected_failure` and exited 1. That is a false accusation: the mechanism was never
+  tested. `scripts/run-one.mjs` now prints `expectation: not_measurable` and exits **4**, and
+  `scripts/check-expectations.mjs --traces` skips traces recorded without a sandbox and counts them
+  separately (`K skipped (no sandbox)`). Neither is a pass: a skip and an exit 4 both mean the claim
+  is still unverified, which is why exit 4 is distinct from exit 0.
 - **The report states the isolation it ran under, and who enforces each action.**
   Two things the runtime already knew never reached the page. `summary.json` has carried
   `sandbox` / `job_assigned` / `oversize_events` since the Job Object work (and `trace-schema`

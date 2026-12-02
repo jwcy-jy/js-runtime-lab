@@ -24,8 +24,10 @@ but to produce an audit trail that says *why* each shim is needed and *who* appr
 5. **Review** — the policy engine decides which suggestions may land. System commands, arbitrary file
    reads, and network egress are denied by default.
 6. **Report** — a Markdown report is written with the full event, summary, and result set. It opens
-   with the isolation state (`sandbox`, `job_assigned`, `oversize_events`), because "status: completed"
-   and "completed inside a Job Object" are different claims and only one of them is a safety statement.
+   with the isolation state (`sandbox`, `isolation`, `job_assigned`, `oversize_events`), because
+   "status: completed" and "completed inside a Job Object" are different claims and only one of them is a
+   safety statement. `isolation` names the mechanism behind each of the four faces — writes, process tree,
+   network, memory — instead of leaving the reader to assume all four are kernel-enforced.
    It closes with an enforcement table that marks every action `enforced-by <layer>` or
    `declared-only` — the `deny` list in `config/policy.json` is the second kind, and a report that
    rendered it as enforcement would be lying about where the boundary is.
@@ -36,6 +38,9 @@ but to produce an audit trail that says *why* each shim is needed and *who* appr
 - No native build toolchain, no compiler, no database. The project has **zero runtime dependencies**.
 - Optional: a REA gateway (`dsh-rea-mcp-lite`) if you want the binary / firmware analysis chain.
   Everything else works without it, and a missing gateway degrades to a printed hint rather than an error.
+- On Linux, isolation is provided by [bubblewrap](https://github.com/containers/bubblewrap). Windows uses a
+  Job Object, which needs nothing installed. Without either, runs report `sandbox: unavailable` rather
+  than falling back to a bare spawn — see [docs/run-on-linux.md](./docs/run-on-linux.md).
 
 ## Installation
 
@@ -63,10 +68,36 @@ export JS_RUNTIME_NODE=/usr/local/bin/node
 $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ```
 
+### Running on Linux
+
+Windows gets a Job Object for free; Linux needs bubblewrap. Both providers return the same envelope, and
+the `sandbox` field says which one ran the sample — so a report never has to be read as "probably sandboxed":
+
+```bash
+sudo apt install bubblewrap   # systemd is already present on most desktops
+
+node -e "import('./apps/runtime-host/src/sandbox/runner.mjs').then(m => m.probeSandbox()).then(console.log)"
+# { available: true, provider: 'bwrap', version: 'bubblewrap 0.13.1', memoryScope: true }
+```
+
+- Writes: the root is bind-mounted read-only; the only writable path is the trace directory.
+- Network: `--unshare-net` when `net.mode` is `off` (the default). With `net.mode` on, the net
+  observer's hooks are the only thing watching — that is `hooks-only`, not a kernel boundary, and both
+  the report and `summary.isolation` say so.
+- Memory and process caps: cgroup v2 through `systemd-run --user --scope`. `prlimit --as` is not used —
+  V8 reserves address space at startup and dies at every cap worth setting. When the user scope is not
+  available, `isolation.memory` reads `unsupported` and the report says the cap did not apply.
+- Process tree: `--unshare-pid --die-with-parent`, so a parent's death takes the whole namespace with it.
+
+```bash
+node scripts/run-demo.mjs                       # picks bwrap automatically on Linux
+JLR_ALLOW_DEGRADED=1 node scripts/run-demo.mjs  # only when bubblewrap is genuinely unavailable
+```
+
 ## Quick start
 
 ```bash
-# unit tests (192 specs across 24 files)
+# unit tests (205 specs across 24 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
@@ -109,6 +140,7 @@ supposed to fail" and "this sample broke" are not the same news:
 | 0 | The task completed and the policy review passed |
 | 0 | The sandbox was unavailable and `JLR_ALLOW_DEGRADED=1` was set — the degraded path ran correctly, the sandbox did not |
 | 3 | The failure matched the mechanism declared in [`samples/authorized/expectations.json`](./samples/authorized/expectations.json) — an expected refusal |
+| 4 | The sample is declared, but no sandbox is available here, so its predicates could not be tested — neither a pass nor a failure |
 | 1 | Everything else: failed, timed out, cancelled, policy review failed, or a declaration that no longer holds |
 | 2 | Usage error, including an `expectations.json` that does not validate |
 

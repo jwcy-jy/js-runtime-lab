@@ -129,7 +129,12 @@ test('仓库里的 expectations.json 通过校验，且每条声明都带机制'
   const table = parseExpectations(readFileSync(path.join(ROOT, 'samples/authorized/expectations.json'), 'utf8'));
   assert.deepEqual(validateExpectations(table), []);
   for (const name of Object.keys(table.samples)) {
-    assert.ok(table.samples[name].mechanism.some((p) => p.path !== 'status'), name + ' declares nothing but status');
+    const e = table.samples[name];
+    // 两种形状都要查：一组谓词，或按 provider 分的一组谓词。
+    const lists = e.mechanism_by_sandbox ? Object.values(e.mechanism_by_sandbox) : [e.mechanism];
+    for (const list of lists) {
+      assert.ok(Array.isArray(list) && list.some((p) => p.path !== 'status'), name + ' declares nothing but status');
+    }
   }
 });
 
@@ -157,6 +162,73 @@ test('run-one 对已声明的样本退出 3，对未声明的样本不退出 3',
   const undeclared = await runOne('sleep');
   assert.equal(undeclared.code, 0, 'a sample that completes must not exit 3\n' + undeclared.out);
   assert.match(undeclared.out, /expectation\s*: no_expectation/);
+});
+
+// --- 按 provider 分支的声明 ---------------------------------------------
+// 两个 provider 的死法不同（Job Object 让分配抛异常，cgroup 直接 SIGKILL），
+// 所以 mem-pressure 那种样本必须能按 provider 写两套谓词。这三条钉住分支语义。
+
+function branched() {
+  return {
+    why: 'the cap kills it, two different ways',
+    disconfirmed_by: 'it ended for some other reason',
+    mechanism_by_sandbox: {
+      'job-object': [
+        { path: 'status', op: 'equals', value: 'failed' },
+        { path: 'exit_code', op: 'equals', value: 1 },
+      ],
+      bwrap: [
+        { path: 'status', op: 'equals', value: 'resource_limit' },
+        { path: 'exit_code', op: 'equals', value: 137 },
+      ],
+    },
+  };
+}
+
+function viewFor(sandbox, over) {
+  return buildView({
+    summary: Object.assign({ status: 'failed', sandbox, exit_code: 1, timed_out: false, total_events: 1 }, over || {}),
+    result: {},
+    events: [],
+  });
+}
+
+test('按 provider 分支：用当前 sandbox 的那一套谓词判定', () => {
+  assert.equal(evaluate(branched(), viewFor('job-object')).outcome, 'expected_failure');
+  const killed = evaluate(branched(), viewFor('bwrap', { status: 'resource_limit', exit_code: 137 }));
+  assert.equal(killed.outcome, 'expected_failure', JSON.stringify(killed.failures));
+  // 反过来：拿 Windows 那套谓词去判 Linux 的结果，必须对不上 —— 这才说明分支真的换了。
+  const crossed = evaluate(branched(), viewFor('bwrap', { status: 'failed', exit_code: 1 }));
+  assert.equal(crossed.outcome, 'unexpected_failure');
+});
+
+test('按 provider 分支：没为这个 provider 写分支，算真失败而不是不适用', () => {
+  const verdict = evaluate(branched(), viewFor('none'));
+  assert.equal(verdict.outcome, 'unexpected_failure', '漏写一个 provider 时必须是红的，不能沉默通过');
+  assert.equal(verdict.failures[0].path, 'sandbox');
+  assert.deepEqual(verdict.failures[0].expected, ['job-object', 'bwrap']);
+  assert.equal(verdict.failures[0].actual, 'none');
+});
+
+test('按 provider 分支：校验会拦住未知 provider、空分支、两套并存', () => {
+  const problems = validateExpectations({ samples: { 'x.mjs': {
+    why: 'w',
+    disconfirmed_by: 'd',
+    mechanism: [{ path: 'status', op: 'equals', value: 'failed' }, { path: 'exit_code', op: 'equals', value: 1 }],
+    mechanism_by_sandbox: { 'sandbox-v9': [] },
+  } } });
+  assert.ok(problems.some((q) => /unknown sandbox/.test(q)), problems.join(' | '));
+  assert.ok(problems.some((q) => /not both/.test(q)), problems.join(' | '));
+  assert.ok(problems.some((q) => /at least one predicate is required/.test(q)), problems.join(' | '));
+});
+
+test('仓库里 mem-pressure 的声明对两个 provider 都写了分支', () => {
+  const table = parseExpectations(readFileSync(path.join(ROOT, 'samples/authorized/expectations.json'), 'utf8'));
+  const entry = expectationFor(table, 'mem-pressure.mjs');
+  assert.ok(entry, 'mem-pressure 必须仍有声明');
+  assert.ok(entry.mechanism_by_sandbox, '它必须按 provider 分支，否则换平台就会误判');
+  assert.deepEqual(Object.keys(entry.mechanism_by_sandbox).sort(), ['bwrap', 'job-object']);
+  assert.deepEqual(validateExpectations(table), []);
 });
 
 test('按文件名取声明，路径写全也能取到', () => {

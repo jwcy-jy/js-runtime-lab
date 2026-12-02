@@ -1,4 +1,4 @@
-// Runtime Host 主服务: 接收任务，在 Windows Job Object 沙箱内执行样本，
+// Runtime Host 主服务: 接收任务，在 OS 级沙箱（Windows Job Object / Linux bwrap）内执行样本，
 // 收集 trace 与结果，做超时/内存/并发/权限约束，归一化输出。
 //
 // 对应整改:
@@ -271,6 +271,10 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       memoryLimitMb,
       activeProcessLimit,
       env: childEnv,
+      // 只有 bwrap provider 会读这两个：命名空间里唯一可写的是 trace 目录，
+      // 网络整段切断。Job Object 侧忽略它们（Windows 由 net 钩子与权限模型承担）。
+      traceDir: path.resolve(traceDir),
+      netMode: netCfg.mode || 'off',
     });
 
     const events = [];
@@ -292,16 +296,26 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       events.push(obj);
     }
 
+    // SIGKILL 是 128 + 9。它有两种成因：cgroup OOM 杀掉了进程，或者有人从外面
+    // kill 了它。只有在"确实设了内存上限"的前提下才把它记成 resource_limit ——
+    // 没设上限的时候 137 更可能是外部信号，那仍然是 failed。
+    const killedByCap = sandboxResult.exitCode === 137 && memoryLimitMb > 0;
+
     let status;
     if (sandboxResult.sandboxUnavailable) status = 'failed';
     else if (sandboxResult.timedOut) status = 'timeout';
     else if (sandboxResult.cancelled) status = 'cancelled';
+    else if (killedByCap) status = 'resource_limit';
     else if (final && final.status === 'failed') status = 'failed';
     else if (sandboxResult.exitCode !== 0 && !final) status = 'failed';
     else status = (final && final.status) || 'completed';
 
     const summary = {
       task_id: taskId,
+      // 这份 trace 是哪个样本跑出来的。任务 id 里带样本名只是 run-one 的命名习惯，
+      // run-demo 的目录叫 demo-<ms>，光看目录名谁都认不出跑了什么 —— 于是
+      // 「用已有 trace 复现声明」只能靠猜，猜错就把别人的结果当成自己的证据。
+      sample: path.basename(sample),
       env_version: envVersion || 'v2',
       started_at: started,
       finished_at: Date.now(),
@@ -310,6 +324,9 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       status,
       sandbox: sandboxResult.sandbox,
       job_assigned: sandboxResult.jobAssigned,
+      // 这些承诺是本机内核/命名空间给的，还是只是钩子声明过的，必须分开写。
+      // 缺省 null 表示"没记"（老 trace 与 Windows 路径），不是"什么都没隔离"。
+      isolation: sandboxResult.isolation || null,
       pid: sandboxResult.pid,
       timed_out: sandboxResult.timedOut,
       cancelled: sandboxResult.cancelled,
@@ -334,9 +351,11 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
     TraceSummarySchema.parse(summary);
     const resultDoc = {
       task_id: taskId,
+      sample: path.basename(sample),
       status,
       sandbox: sandboxResult.sandbox,
       job_assigned: sandboxResult.jobAssigned,
+      isolation: sandboxResult.isolation || null,
       exit_code: sandboxResult.exitCode,
       timed_out: sandboxResult.timedOut,
       cancelled: sandboxResult.cancelled,

@@ -8,6 +8,26 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **The gateway's protocol branches are testable, and tested.** `apps/mcp-server/src/index.mjs`
+  handled JSON-RPC in a function that could not be imported without starting the gateway — the file
+  `await`s the config loader, attaches a `stdin` listener and writes to `stdout` at module scope — so
+  none of its branches had a test (`docs/TODO.md` carried it as C3). The branches now live in
+  `apps/mcp-server/src/rpc.mjs` behind `createHandler({ healthCheck, loadState, saveState, invokeTool })`,
+  and `tests/unit/mcp-rpc.test.mjs` covers twelve of them. The one that matters most is ordering: an
+  unknown capability group has to return `-32602` **before** `saveState` runs, or a test run rewrites
+  `config/mcp-state.json` — a file `.gitignore:23` ignores, so a corrupted one leaves no trace in git.
+  `tests/unit/adapters.test.mjs` adds nine checks over the three adapters, whose risk is drift rather
+  than arithmetic: `dsh-mcp`'s declared capability names are asserted to equal the gateway's `TOOLS`
+  name-for-name and in order, because a consumer that follows the adapter and calls a name the gateway
+  never registered gets `-32601` and nothing else goes red.
+- **The AppContainer and low-integrity layers are documented as not built, with the measurements.**
+  README gains `## Deliberately not built`: v3.0.0 `isolate-low` buys write isolation and nothing else
+  (reads of `win.ini` and the repository manifest come back identical; both `fetch` targets returned
+  200), and it is moot because non-Node children cannot start at all under `spawn.mode: deny`; v3.1.0
+  `isolate-appcontainer` contains writes, registry and `C:\` but cannot launch Node at all. Both are
+  refused for a reason that will not expire, so the section says so instead of leaving the gap to look
+  like an oversight.
+
 - **Linux has a real sandbox provider now: bubblewrap, not a degraded path.** Until now
   `probeSandbox()` answered `{ available: false, reason: 'platform linux not supported' }` and every
   Linux run was the degraded path — the platform the ubuntu CI jobs use had no containment at all, and
@@ -47,6 +67,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The inspector adapters no longer turn a missing endpoint into empty results.** `/json/list` and
+  `/json/version` were fetched and parsed without checking `res.ok`, so a 404 body of `{}` reached
+  `targets.filter` and threw `targets.filter is not a function` — or, on the version endpoint, quietly
+  became `{ browser: undefined, protocolVersion: undefined }`. Both read as "the source is broken"
+  when the truth is "nothing is listening on that port", which is a different first move. Each now
+  throws naming the endpoint and its HTTP status.
 - **A sandbox that never started no longer reads like a sample that failed.** The bwrap provider ran
   `systemd-run` with the *sample's* curated environment, which carries no `XDG_RUNTIME_DIR` or
   `DBUS_SESSION_BUS_ADDRESS`; the launcher therefore exited 1 with "Failed to connect to user scope bus",

@@ -97,7 +97,7 @@ JLR_ALLOW_DEGRADED=1 node scripts/run-demo.mjs  # only when bubblewrap is genuin
 ## Quick start
 
 ```bash
-# unit tests (205 specs across 24 files)
+# unit tests (226 specs across 26 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
@@ -197,6 +197,12 @@ is a constant, not a status: this engine decides, it does not modify the environ
 ```json
 { "tool": "run_sample", "arguments": { "sample": "/abs/path/sample.mjs", "env_version": "v2" } }
 ```
+
+The protocol branches live in `apps/mcp-server/src/rpc.mjs`, not in the stdio entry point: `index.mjs`
+imports the config loader, reads stdin and writes stdout at module scope, so importing it starts a
+gateway — which is why its request handling had no tests at all until the branches were lifted out into
+`createHandler({ healthCheck, loadState, saveState, invokeTool })`. Everything with a side effect is
+injected, so `-32602` on an unknown group is asserted before anything is written to disk.
 
 Register it in any MCP client as a stdio server; no HTTP port is opened, and there is no
 `runtime:serve` script: this repository has no long-running service. A run is a short-lived process spawned per
@@ -641,6 +647,38 @@ config/              defaults, policy, mcp state
 traces/ reports/ tests/ scripts/
 CONTRIBUTING.md      contribution and issue expectations
 ```
+
+## Deliberately not built
+
+Two more containment layers were designed, measured on the target machine, and then dropped. They are
+written down here because the next person to ask "why is there no low-integrity child?" deserves the
+measurement, not a shrug. The full record is
+[docs/design-v2.0.0-isolation.md §9](./docs/design-v2.0.0-isolation.md).
+
+**v3.0.0 · `isolate-low` — a low-integrity-level child process.** Measured on Windows 11 Home
+10.0.26100, non-admin, Medium IL: a low-IL (S-1-16-4096) process does get its writes refused
+(`EPERM` writing an ordinary folder and `%APPDATA%`), and that is the entire benefit. It does **not**
+buy read isolation — `C:\Windows\win.ini` and this repository's `package.json` read back byte-identical —
+and it does not buy network isolation (`fetch` to example.com and baidu.com both returned 200, one of
+them only after a timeout). It is also moot for anything this runtime actually runs: Node children are
+already pinned by `--allow-fs-write=<traceDir>`, and non-Node children cannot start at all because
+`config/default.json` sets `spawn.mode: deny`. Refused for the same reason three other paths were:
+`CreateProcessAsUserW` returns `err=2` for every token shape obtainable without admin, `runas
+/trustlevel:0x4000|0x10000|0x20000` all exit 1, `SAFER` computes a level and then fails the same way,
+and `prlimit --as` on Linux kills V8 before the sample loads (150/250/400 MB all died) because V8
+reserves address space at startup.
+
+**v3.1.0 · `isolate-appcontainer` — an AppContainer child.** The container itself works: profile
+creation returns 0, writes outside the granted directory are denied, the registry and `C:\` are denied,
+and it starts with no network at all (`curl` exits 6). It cannot run Node —
+`EPERM: operation not permitted, lstat 'D:\'` out of `realpathSync` — which makes it a container for
+something other than the thing this project executes.
+
+What that leaves is the honest summary already in *Scope and intended use*: on Windows the run is
+contained by a Job Object plus Node's permission model plus the observer hooks, and a sample that
+escapes all three is a sample you should have run in a disposable VM. For genuinely untrusted code the
+answer is a different runtime (isolated-vm's separate V8 isolate, or a WASM sandbox), not another
+operating-system access restriction.
 
 ## Scope and intended use
 

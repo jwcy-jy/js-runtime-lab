@@ -119,16 +119,25 @@ try { resultDoc = JSON.parse(fs.readFileSync(path.join(traceDir, 'result.json'),
 const view = buildView({ summary: analyzedSummary, result: resultDoc, events });
 const expectation = expectationFor(expTable, sample);
 const verdict = evaluate(expectation, view);
-console.log(TAG + ' expectation   : ' + verdict.outcome + (verdict.declared ? '' : ' (no declaration for this sample)'));
-
 const sandboxUnavailable = sandbox === 'unavailable';
 const allowDegraded = process.env.JLR_ALLOW_DEGRADED === '1';
+// 沙箱不在时，谓词读到的 sandbox 字段是 'unavailable'、exit_code 是 null、
+// 事件数是 0 —— 每一个谓词都会"没对上"。那不是声明失效，是这次根本没测。
+// 单独一态，别让它冒充 unexpected_failure，也别让它冒充通过。
+const notMeasurable = sandboxUnavailable && verdict.declared === true;
+if (notMeasurable) {
+  // 先于结论行打印：读取者第一眼要看到的是"这次没测成"，而不是一串 outcome。
+  console.log(TAG + ' expectation   : not_measurable (no sandbox here: the predicates could not be tested)');
+} else {
+  console.log(TAG + ' expectation   : ' + verdict.outcome + (verdict.declared ? '' : ' (no declaration for this sample)'));
+}
+
 const ok = status === 'completed' && review.pass;
 const degraded = !ok && sandboxUnavailable && allowDegraded;
 // 一条声明说这个样本会失败，它却跑通了：那是声明过期，不是好消息。
 const staleDeclaration = verdict.outcome === 'unexpected_pass';
 // 一条声明没能复现：这就是真失败，逐条把没对上的谓词打出来，别让人去猜。
-const disconfirmed = verdict.declared && verdict.outcome === 'unexpected_failure';
+const disconfirmed = verdict.declared && verdict.outcome === 'unexpected_failure' && !sandboxUnavailable;
 
 if (disconfirmed) {
   console.error(TAG + ' declared expected failure did NOT reproduce: ' + verdict.why);
@@ -145,7 +154,8 @@ if (staleDeclaration) {
   console.error(TAG + '   fix samples/authorized/expectations.json -- a passing sample must not stay on the list.');
 }
 
-if (!ok) {
+// 没测成的时候不要再说"not green"：两句话互相抵消，读的人只会记住前一句。
+if (!ok && !notMeasurable) {
   const reason = sandboxUnavailable
     ? 'sandbox_unavailable'
     : (status !== 'completed' ? 'task_status_' + status : 'policy_review_failed');
@@ -155,6 +165,13 @@ if (!ok) {
   const label = verdict.outcome === 'expected_failure' ? 'expected failure' : 'not green';
   console.error(TAG + ' ' + label + ': ' + reason + ' -- ' + String(detail).split(/\r?\n/)[0]);
   if (degraded) console.error(TAG + ' JLR_ALLOW_DEGRADED=1: counting this as a pass of the degraded path (not of the sandbox itself).');
+}
+
+if (notMeasurable) {
+  const why = summary && summary.sandbox_read_error ? summary.sandbox_read_error : 'no sandbox diagnostic';
+  console.error(TAG + ' not measurable : sandbox unavailable -- ' + String(why).split(/\r?\n/)[0]);
+  console.error(TAG + '   这次既不算通过也不算失败：换个有沙箱的平台跑，或用 --traces 复现已有 trace。');
+  process.exit(4);
 }
 
 if (verdict.outcome === 'expected_failure') {

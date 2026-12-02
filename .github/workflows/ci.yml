@@ -43,8 +43,10 @@ jobs:
 
       # The demo is the only end-to-end signal, so it must not be able to
       # pass while the sandbox is broken. Windows runs the real Job Object
-      # path and must exit 0; Linux has no Job Object, so it exercises the
-      # degraded path and asserts that the degradation is what was reported.
+      # path and must exit 0. Linux runs bwrap when the runner permits user
+      # namespaces and otherwise exercises the degraded path; the assertion
+      # below compares the trace against the probe, so a runner that starts
+      # offering namespaces does not turn this red for the wrong reason.
       - name: End-to-end demo (windows, real Job Object)
         if: runner.os == 'Windows'
         shell: bash
@@ -54,14 +56,27 @@ jobs:
           echo '--- summary sandbox field ---'
           node -e "const fs=require('fs'),p=require('path');const d='traces';const t=fs.readdirSync(d).sort().pop();const s=JSON.parse(fs.readFileSync(p.join(d,t,'summary.json'),'utf8'));console.log('sandbox='+s.sandbox,'status='+s.status);if(s.sandbox!=='job-object'){console.error('expected the real job-object sandbox on windows, got '+s.sandbox);process.exit(1)}"
 
-      - name: End-to-end demo (linux, degraded path)
+      - name: End-to-end demo (linux, bwrap when the runner allows it)
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -o pipefail
-          JLR_ALLOW_DEGRADED=1 node scripts/run-demo.mjs
-          echo '--- summary sandbox field ---'
-          node -e "const fs=require('fs'),p=require('path');const d='traces';const t=fs.readdirSync(d).sort().pop();const s=JSON.parse(fs.readFileSync(p.join(d,t,'summary.json'),'utf8'));console.log('sandbox='+s.sandbox,'status='+s.status);if(s.sandbox!=='unavailable'){console.error('expected the degraded path on linux, got sandbox='+s.sandbox);process.exit(1)}"
+          # Best effort: this makes the real provider run where user namespaces
+          # are permitted. It must not be fatal on its own, or a runner without
+          # them would fail for having no sandbox rather than for misreporting.
+          sudo apt-get install -y bubblewrap >/dev/null 2>&1 || true
+          set +e
+          node -e "import('./apps/runtime-host/src/sandbox/runner.mjs').then(m=>m.probeSandbox()).then(s=>{console.log('probe: '+JSON.stringify(s));process.exit(s.available?0:9)})"
+          PROBE_EXIT=$?
+          set -e
+          if [ "$PROBE_EXIT" -eq 0 ]; then
+            node scripts/run-demo.mjs
+          else
+            echo 'no namespace provider here: exercising the degraded path'
+            JLR_ALLOW_DEGRADED=1 node scripts/run-demo.mjs
+          fi
+          echo '--- trace vs probe ---'
+          node -e "const fs=require('fs'),p=require('path');const d='traces';const t=fs.readdirSync(d).sort().pop();const s=JSON.parse(fs.readFileSync(p.join(d,t,'summary.json'),'utf8'));import('./apps/runtime-host/src/sandbox/runner.mjs').then(async m=>{const probe=await m.probeSandbox();const want=probe.available?'bwrap':'unavailable';console.log('probe='+want,'sandbox='+s.sandbox,'status='+s.status);if(s.sandbox!==want){console.error('the trace disagrees with the probe: sandbox='+s.sandbox+' but the probe says '+want);process.exit(1)}})"
 
       - name: Upload trace artifacts on failure
         if: failure()

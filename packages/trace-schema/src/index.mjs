@@ -62,6 +62,20 @@ export const TraceSummarySchema = {
     // 因此那一条在分析器里与 events 对账（见 apps/trace-analyzer/src/index.mjs）。
     if (!isUnique(s.missing_apis)) fail('summary.missing_apis must not contain duplicates');
     if (s.sandbox !== undefined && s.sandbox !== null && !isStr(s.sandbox)) fail('summary.sandbox must be a string');
+    // 老 trace 没有这个字段，所以可缺省；写了就必须是样本文件名。
+    // 没有它，复现声明只能按目录名猜样本 —— 猜中的那次会被当成证据。
+    if (s.sample !== undefined && s.sample !== null && (!isStr(s.sample) || !s.sample)) {
+      fail('summary.sample must be a non-empty file name when present');
+    }
+    // isolation 记录"每条承诺是谁给的"：内核/命名空间给的，还是只装了钩子。
+    // 四个键必须都在 —— 少一个键的后果是读报告的人以为那一面没被考虑过，
+    // 而实际上只是没写。老 trace 没有这个字段，所以整体可缺省。
+    if (s.isolation !== undefined && s.isolation !== null) {
+      if (typeof s.isolation !== 'object' || Array.isArray(s.isolation)) fail('summary.isolation must be an object');
+      for (const k of ['write', 'pid', 'net', 'memory']) {
+        if (!isStr(s.isolation[k]) || !s.isolation[k]) fail('summary.isolation.' + k + ' must be a non-empty string');
+      }
+    }
     // callers 是 { '文件@函数': 次数 }。存在时必须是真分布：这份映射用来判断
     // 「这条结论是样本读出来的还是库读出来的」，写成 {} 比没有更糟 —— 它看起来像
     // 已经确认过、没有任何来源。

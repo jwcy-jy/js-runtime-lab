@@ -69,16 +69,34 @@ const load = (dir, name) => {
 
 let checked = 0;
 let unconfirmed = 0;
+let skipped = 0;
 for (const name of names) {
-  const stem = path.basename(name, '.mjs');
+  // 只认「summary 里写着这个样本名」的 trace。目录名里出现样本名不算证据：
+  // demo-<ms> 之前就是这样，靠 includes(stem) 猜中了另一个样本的目录，于是
+  // 一份 completed 的 trace 被拿来判一个预期失败的声明，报出「声明过期」——
+  // 而那个样本根本没跑过。宁可说「还没录」，也不要猜。
+  const wanted = path.basename(name);
   const candidates = dirs
-    .filter((d) => d.startsWith('one-' + stem + '-') || d.startsWith('demo-') || d.includes(stem))
-    .sort()
-    .reverse();
-  const dir = candidates.find((d) => fs.existsSync(path.join(traceRoot, d, 'summary.json')));
-  if (!dir) { console.log(TAG + ' ' + name + ': no trace recorded yet (run scripts/run-one.mjs)'); continue; }
+    .filter((d) => fs.existsSync(path.join(traceRoot, d, 'summary.json')))
+    .map((d) => ({ dir: d, summary: load(d, 'summary.json') }))
+    .filter((c) => c.summary && c.summary.sample === wanted)
+    .sort((a, b) => (a.dir < b.dir ? 1 : a.dir > b.dir ? -1 : 0));
+  const picked = candidates[0];
+  if (!picked) {
+    console.log(TAG + ' ' + name + ': no trace recorded yet (run scripts/run-one.mjs -- or older traces predate summary.sample)');
+    continue;
+  }
+  const dir = picked.dir;
+  const summaryDoc = picked.summary;
+  // 没有沙箱的机器上录的 trace，谓词本来就无从复现：拿它判声明只会得到
+  // "没对上的谓词"，那不是声明烂了，是这次没测。跳过并计数，别混进结论。
+  if (summaryDoc && summaryDoc.sandbox === 'unavailable') {
+    skipped++;
+    console.log(TAG + ' ' + name + ': skipped ' + dir + ' (recorded without a sandbox)');
+    continue;
+  }
   const view = buildView({
-    summary: load(dir, 'summary.json'),
+    summary: summaryDoc,
     result: load(dir, 'result.json'),
     events: load(dir, 'events.jsonl') || [],
   });
@@ -96,5 +114,5 @@ for (const name of names) {
   }
 }
 
-console.log(TAG + ' replay: ' + checked + ' checked, ' + unconfirmed + ' not reproduced.');
+console.log(TAG + ' replay: ' + checked + ' checked, ' + unconfirmed + ' not reproduced, ' + skipped + ' skipped (no sandbox).');
 process.exit(unconfirmed === 0 ? 0 : 1);

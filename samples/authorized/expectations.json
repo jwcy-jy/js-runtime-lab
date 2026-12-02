@@ -3,6 +3,7 @@
     "Expected-failure declarations. Every entry says WHY a sample is supposed to fail, as predicates over the trace.",
     "Predicates are checked by scripts/check-expectations.mjs and by scripts/run-one.mjs (exit code 3 = expected failure).",
     "A declaration that reads only `status` is rejected: a sample that fails for a brand new reason has the same status, so such a declaration would hide real failures.",
+    "When the two providers really do die differently, use `mechanism_by_sandbox` instead of `mechanism`: one list per provider. A provider with no branch counts as a real failure, not as 'not applicable'.",
     "`disconfirmed_by` is not decoration -- it names the observation that would prove the entry wrong."
   ],
   "samples": {
@@ -69,30 +70,54 @@
       ]
     },
     "mem-pressure.mjs": {
-      "why": "the Job Object memory cap interrupts Buffer.alloc, so the sample dies of RangeError: Failed to allocate memory",
-      "disconfirmed_by": "the error text is something other than an allocation failure, or spawn_denied is above 0 -- then the cap was not what stopped it",
-      "mechanism": [
-        {
-          "path": "status",
-          "op": "equals",
-          "value": "failed"
-        },
-        {
-          "path": "exit_code",
-          "op": "equals",
-          "value": 1
-        },
-        {
-          "path": "spawn_denied",
-          "op": "equals",
-          "value": 0
-        },
-        {
-          "path": "error_text",
-          "op": "matches",
-          "value": "Failed to allocate memory"
-        }
-      ]
+      "why": "the memory cap interrupts Buffer.alloc mid-run: the Job Object makes the allocation throw, a cgroup SIGKILLs the process",
+      "disconfirmed_by": "the task ends for some other reason (allocation succeeded, spawn was denied, no cap was in force), or the surface still shows the cap as unsupported -- then this was not the cap",
+      "mechanism_by_sandbox": {
+        "job-object": [
+          {
+            "path": "status",
+            "op": "equals",
+            "value": "failed"
+          },
+          {
+            "path": "exit_code",
+            "op": "equals",
+            "value": 1
+          },
+          {
+            "path": "spawn_denied",
+            "op": "equals",
+            "value": 0
+          },
+          {
+            "path": "error_text",
+            "op": "matches",
+            "value": "Failed to allocate memory"
+          }
+        ],
+        "bwrap": [
+          {
+            "path": "status",
+            "op": "equals",
+            "value": "resource_limit"
+          },
+          {
+            "path": "exit_code",
+            "op": "equals",
+            "value": 137
+          },
+          {
+            "path": "spawn_denied",
+            "op": "equals",
+            "value": 0
+          },
+          {
+            "path": "isolation.memory",
+            "op": "equals",
+            "value": "systemd-scope"
+          }
+        ]
+      }
     }
   }
 }

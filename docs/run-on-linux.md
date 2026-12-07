@@ -26,8 +26,9 @@ Three shapes come back, and the difference matters:
 
 | Output | Meaning |
 | --- | --- |
-| `{ available: true, provider: 'bwrap', ... }` | Namespaces really work; samples run contained |
-| `{ available: false, provider: 'none', reason: ... }` | Nothing ran contained; `run-one` exits 4 for declared samples, `run-demo` fails unless `JLR_ALLOW_DEGRADED=1` |
+| `{ supported: true, available: true, provider: 'bwrap', ... }` | Namespaces really work; samples run contained |
+| `{ supported: true, available: false, provider: 'none', reason: ... }` | The platform has a provider, this machine could not start it; `run-one` exits 4 for declared samples, `run-demo` fails unless `JLR_ALLOW_DEGRADED=1` |
+| `{ supported: false, available: false, reason: 'platform darwin not supported (see docs/platforms.md)' }` | There is no provider for this platform at all — a different answer from "bwrap is missing" |
 | `{ available: null }` (MCP `health_check` without `probe: true`) | Not checked. That is not the same as checked-and-failed |
 
 `available` is a boolean on purpose. Returning an object and letting callers test it for truthiness is how

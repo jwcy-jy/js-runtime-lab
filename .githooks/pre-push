@@ -29,10 +29,22 @@ run_step() {
   fi
 }
 
-# 三条独立的绿灯：密钥路径、许可、单元测试。只跑最后一条会漏掉前两条。
+# 四条独立的绿灯：语法、密钥路径、许可、单元测试。只跑最后一条会漏掉前三条。
+# 语法门禁放在最前：解析不过的文件会让后面每条都吐一堆看不懂的错。
+run_step 'lint (syntax + module size)' npm run lint
 run_step 'check-gitignore' node scripts/check-gitignore.mjs
 run_step 'check-licenses'  node scripts/check-licenses.mjs
 run_step 'unit tests'      node --test tests/unit/*.test.mjs
+
+# manifest 改了但 lockfile 没改，CI 上的 npm ci 会红，而本地 npm install 会悄悄补上。
+# 那时 lockfile 已经和提交里的 manifest 不一致了，所以在这里先拦住。
+if ! git diff --quiet --cached -- package.json 2>/dev/null; then
+  if git diff --quiet --cached -- package-lock.json 2>/dev/null; then
+    echo '[pre-push] FAIL  package.json staged but package-lock.json is not'
+    echo '  run: npm install --package-lock-only && git add package-lock.json'
+    exit 1
+  fi
+fi
 
 # CI 在 Windows 上跑的那条 demo 断言 sandbox=job-object。Job Object 只存在于 Windows，
 # Linux 那边走的是降级分支（sandbox=unavailable），所以这里只在本机是 Windows 时跑。

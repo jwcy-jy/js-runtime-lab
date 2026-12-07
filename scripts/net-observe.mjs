@@ -11,13 +11,14 @@
 //
 // block 模式下被拒的请求会先发一条 action:'blocked' 审计事件再失败，所以这里能看到拒绝理由。
 
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfigFile, runTask } from '../apps/runtime-host/src/index.mjs';
 import { analyze } from '../apps/trace-analyzer/src/index.mjs';
 import { loadPolicy, reviewOutcome } from '../packages/policy-engine/src/index.mjs';
 import { renderReport } from '../apps/report-engine/src/index.mjs';
+import { resolveSample } from './lib/sample-path.mjs';
+import { sweepStaleStaging } from '../apps/runtime-host/src/trace-dir.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -56,11 +57,16 @@ cfg.net = Object.assign({}, cfg.net || {}, { mode, passthrough, allowHosts: allo
 if (passthrough) cfg.runtime.maxRuntimeMs = Math.max(Number(cfg.runtime.maxRuntimeMs) || 3000, 30000);
 
 const sampleArg = String(argOf('sample', '') || '');
-const sample = sampleArg ? path.resolve(ROOT, sampleArg) : path.join(ROOT, 'samples/authorized/net-fetch-probe.mjs');
-if (!fs.existsSync(sample)) {
-  console.error(TAG + ' sample not found: ' + sample);
+// 与 scripts/run-one.mjs 共用同一条边界。默认值也走校验：默认值不合法说明代码坏了，
+// 那时候安静地跑起来才是更糟的结果。
+let sample;
+try {
+  sample = resolveSample(ROOT, sampleArg || 'samples/authorized/net-fetch-probe.mjs');
+} catch (e) {
+  console.error(TAG + ' ' + e.message);
   process.exit(2);
 }
+await sweepStaleStaging(path.join(ROOT, 'traces'));
 const taskId = 'net-' + mode + '-' + Date.now();
 const traceDir = path.join(ROOT, 'traces', taskId);
 

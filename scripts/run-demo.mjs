@@ -13,6 +13,7 @@ import { analyze } from '../apps/trace-analyzer/src/index.mjs';
 import { loadPolicy, reviewOutcome } from '../packages/policy-engine/src/index.mjs';
 import { renderReport } from '../apps/report-engine/src/index.mjs';
 import { decide } from '../apps/task-router/src/index.mjs';
+import { sweepStaleStaging } from '../apps/runtime-host/src/trace-dir.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -26,6 +27,7 @@ const cfg = await loadConfigFile(path.join(ROOT, 'config/default.json'), { quiet
 const route = decide(sample);
 console.log('route:', route.engine, '->', route.label);
 
+await sweepStaleStaging(path.join(ROOT, 'traces'));
 const traceDir = path.join(ROOT, 'traces', taskId);
 const { status, events, sandbox, exit_code, summary } = await runTask({ taskId, sample, envVersion: 'v2', cfg, traceDir });
 console.log('task status:', status, 'events:', events.length, 'sandbox:', sandbox, 'exit_code:', exit_code);

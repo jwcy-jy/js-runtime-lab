@@ -8,6 +8,57 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Entry points refuse samples outside `samples/`.** `scripts/run-one.mjs` and
+  `scripts/net-observe.mjs` both did `path.resolve(ROOT, positional[0])` and then only checked that
+  the file existed, so `run-one ../../.env` would run anything on the machine under the project's
+  name. `scripts/lib/sample-path.mjs` now resolves the root to its real path first (the short 8.3
+  form `C:\Users\ZHUANZ~1\…` that `os.tmpdir()` returns would otherwise be judged as outside the
+  tree), compares against the real `samples/` root with a separator-aware prefix test, and fails with
+  `SAMPLE_OUTSIDE` / `SAMPLE_MISSING` before anything spawns. `tests/unit/sample-path.test.mjs`
+  covers the four escapes: `../`, an in-repo file outside `samples/`, the sibling `samples-other/`,
+  and a symlink pointing out of the tree.
+- **`package-lock.json`, `npm ci`, and a lockfile-sync gate.** CI never installed anything — it ran
+  `node --test` against a tree with no `node_modules` and no lockfile, which is how
+  `workspace:*` survived from the first commit (see the C1 entry below). The lockfile is now
+  committed (lockfileVersion 3, 15 workspace links, no external package), CI runs
+  `npm ci --no-audit --no-fund` with `cache: npm`, `.githooks/pre-push` refuses a push where
+  `package.json` is staged without `package-lock.json`, and `scripts/check-gitignore.mjs` lists the
+  lockfile in `MUST_TRACK` so a `.gitignore` edit cannot quietly drop it.
+- **`npm run lint`: syntax plus a module-size ceiling.** `scripts/check-syntax.mjs` parses every
+  tracked `.mjs`/`.cjs` with `node --check`; `scripts/check-module-size.mjs` fails above 28 KB
+  (32 KB under `tests/`). No third-party linter — see the new paragraph in
+  `## Deliberately not built` for why, and note that the bugs this project actually had were about
+  shape (a `fetch` that never checked `res.ok`, a `const` reassigned, a module outgrowing its
+  neighbours), not style.
+- **`supported` is now separate from `available`.** `probeSandbox()` answered the same
+  `{available: false, provider: 'none'}` whether the platform had no provider at all or had one that
+  failed to start, so a macOS run and a Linux run without bubblewrap read identically. `runner.mjs`
+  exports `platformSupport(platform)`, every probe branch carries `supported`, and the unsupported
+  `reason` points at `docs/platforms.md`, which is new and states the three states plus what each
+  entry point does when no provider is present.
+- **Trace directories are written atomically.** `runTask` did `mkdir(traceDir)` and then wrote the
+  three files at the end, so anything thrown in between (a schema rejection at
+  `TraceSummarySchema.parse`, a kill during a long run) left a directory that looks like a trace and
+  has no `summary.json` — `traces/` had two such ghosts. `apps/runtime-host/src/trace-dir.mjs` writes
+  into `<traceDir>.partial` and `rename`s it into place only after all three files exist; the
+  `finally` block discards the staging directory, `installStagingGuard` removes it on SIGINT (130) /
+  SIGTERM (143), and the three CLI entry points sweep `.partial` directories older than a minute so a
+  `kill -9` cannot accumulate them. `tests/unit/trace-atomicity.test.mjs` covers the naming, the
+  discard on failure, the overwrite path, the sweep's age gate, and the signal handlers.
+- **`SECURITY.md`, issue templates, and a README index.** The containment claims are the product, so
+  the security policy says what counts as a vulnerability (an escape, an `isolation` field claiming a
+  face the run did not get, a trace that can impersonate another sample, environment leakage, a
+  predicate satisfiable for the wrong reason) and what does not (a sample that crashes; macOS, which
+  has no provider). `.github/ISSUE_TEMPLATE/bug_report.yml` asks for the platform, the probe output,
+  and the trace directory; `config.yml` disables blank issues and routes escapes to the private
+  channel. `## Where to read what` at the top of the README turns the 700-line page into a table of
+  entry points. `tests/unit/repo-hygiene.test.mjs` fails when any of it drifts — including when the
+  spec count in `Quick start` stops matching the number of files in `tests/unit`.
+- **Export inventories at the head of the two largest modules.** `packages/child-broker` (25 KB) and
+  `packages/net-observer` (26 KB) each open with the list of what they export and which of those calls
+  have side effects, so the invariants I1–I4 and the mode table are not buried behind 500 lines.
+  Neither file is split; the size ceiling keeps them from growing.
+
 - **The gateway's protocol branches are testable, and tested.** `apps/mcp-server/src/index.mjs`
   handled JSON-RPC in a function that could not be imported without starting the gateway — the file
   `await`s the config loader, attaches a `stdin` listener and writes to `stdout` at module scope — so

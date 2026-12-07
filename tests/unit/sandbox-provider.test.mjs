@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import os from 'node:os';
 import path from 'node:path';
-import { probeSandbox } from '../../apps/runtime-host/src/sandbox/runner.mjs';
+import { probeSandbox, platformSupport } from '../../apps/runtime-host/src/sandbox/runner.mjs';
 import { probeBwrap, bwrapArgv, runInBwrap } from '../../apps/runtime-host/src/sandbox/bwrap.mjs';
 
 test('provider：probeSandbox 说的是这一次由谁执行，不是一个恒真的对象', async () => {
@@ -19,6 +19,31 @@ test('provider：probeSandbox 说的是这一次由谁执行，不是一个恒�
   assert.ok(['job-object', 'bwrap', 'none'].includes(s.provider), 'provider 只能是三值之一，实际 ' + s.provider);
   if (!s.available) assert.ok(typeof s.reason === 'string' && s.reason.length > 0, '不可用时必须给出原因，否则读的人只能猜');
   if (s.provider === 'none') assert.equal(s.available, false, '没有 provider 却报可用，就是静默降级');
+});
+
+test('platformSupport：只认 win32 与 linux，别的一律没有 provider', () => {
+  // 「这个平台没有这条路」与「这条路在、工具没装」是两件事。只报 available 时
+  // 两种情况的输出一模一样，读的人只能猜是换机器还是装包（见 docs/platforms.md）。
+  assert.equal(platformSupport('win32'), true);
+  assert.equal(platformSupport('linux'), true);
+  for (const p of ['darwin', 'freebsd', 'openbsd', 'aix', 'sunos', 'android']) {
+    assert.equal(platformSupport(p), false, p + ' 没有 provider，不该被报成 supported');
+  }
+});
+
+test('probeSandbox 一定带 supported，且与平台判定一致', async () => {
+  const s = await probeSandbox();
+  assert.equal(typeof s.supported, 'boolean', 'probeSandbox 必须说清这个平台有没有 provider');
+  assert.equal(s.supported, platformSupport(process.platform));
+  if (!s.supported) {
+    assert.equal(s.available, false, '没有 provider 的平台不可能 available');
+    assert.match(s.reason, /not supported/);
+    assert.match(s.reason, /docs\/platforms\.md/, '不可支持时要把人指到平台说明，而不是让他猜');
+  }
+  if (s.supported && !s.available) {
+    // 支持的平台上失败，原因必须是"缺什么"，不能混进"平台不支持"那句话
+    assert.doesNotMatch(s.reason, /not supported/);
+  }
 });
 
 test('argv：--ro-bind / / 必须排在 --bind traceDir 之前', () => {

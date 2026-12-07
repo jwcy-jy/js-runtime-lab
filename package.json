@@ -21,6 +21,7 @@
     "check:gitignore": "node scripts/check-gitignore.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",
     "check:expectations": "node scripts/check-expectations.mjs",
+    "lint": "node scripts/check-syntax.mjs && node scripts/check-module-size.mjs",
     "hooks:install": "git config core.hooksPath .githooks",
     "test": "node scripts/check-gitignore.mjs && node scripts/check-licenses.mjs && node scripts/check-expectations.mjs && node --test tests/unit/*.test.mjs"
   },

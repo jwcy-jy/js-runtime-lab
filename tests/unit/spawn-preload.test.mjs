@@ -122,28 +122,36 @@ test('env: the strategy reaches the child while NODE_OPTIONS never does', functi
 
 // 直接调 node:child_process 的原始入口：这里要验的是 preload 本身，不是 broker。
 // 让 broker 自己测自己，握手失败也会「被解释成预期」。
+//
+// 收集器必须在 spawn 的同一个 tick 挂上，不能等到握手成功再挂。握手行和样本自己
+// 的 stderr 可能落在同一个 chunk 里（Linux 上 preload 与样本主体之间没有 I/O 间隔，
+// 两次 write 直接并成一次 read）；waitForHandshake 只看首行，剩下的字节随 chunk
+// 一起丢掉，随后 exitOf 再挂监听就只能读到空字符串 —— 用例会以
+// "the grandchild must inherit the block policy: " 这种「stderr 是空的」形式失败。
+// 这不是 flaky 的断言，是「先读后挂」把数据吃了。所以收集器永远在 spawn 处挂。
 function spawnRaw(argv, extraEnv) {
-  return spawn(process.execPath, argv, {
+  const child = spawn(process.execPath, argv, {
     env: Object.assign({}, process.env, extraEnv),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  const seen = { stdout: '', stderr: '' };
+  let settle = function () {};
+  let done = false;
+  child.collected = new Promise(function (resolve) { settle = resolve; });
+  function finish(code) {
+    if (done) return;
+    done = true;
+    settle({ code: code, stdout: seen.stdout, stderr: seen.stderr });
+  }
+  if (child.stdout) child.stdout.on('data', function (d) { seen.stdout += String(d); });
+  if (child.stderr) child.stderr.on('data', function (d) { seen.stderr += String(d); });
+  child.on('close', finish);
+  child.on('error', function () { finish(null); });
+  const t = setTimeout(function () { try { child.kill('SIGKILL'); } catch (_) {} }, 8000);
+  if (t && typeof t.unref === 'function') t.unref();
+  return child;
 }
 
 function exitOf(child) {
-  return new Promise(function (resolve) {
-    let stdout = '';
-    let stderr = '';
-    let done = false;
-    function settle(code) {
-      if (done) return;
-      done = true;
-      resolve({ code: code, stdout: stdout, stderr: stderr });
-    }
-    if (child.stdout) child.stdout.on('data', function (d) { stdout += String(d); });
-    if (child.stderr) child.stderr.on('data', function (d) { stderr += String(d); });
-    child.on('close', settle);
-    child.on('error', function () { settle(null); });
-    const t = setTimeout(function () { try { child.kill('SIGKILL'); } catch (_) {} }, 8000);
-    if (t && typeof t.unref === 'function') t.unref();
-  });
+  return child.collected;
 }

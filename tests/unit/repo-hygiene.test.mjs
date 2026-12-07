@@ -11,6 +11,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -114,4 +115,37 @@ test('"显式不做" 的三条都在，且都给了理由而不是只有结论',
   }
   // 每条都要有"为什么不"，只写"不做 X"会让人以为忘了
   assert.match(section, /because|would|left out/i);
+});
+
+test('每个 markdown 文件只有一个一级标题', () => {
+  // 真实的坑：`docs/TODO.md` 的头行在加固轮被重复粘贴了一次，两个 `# 待办与基线`
+  // 连着三行，读者看到的是"文档开头写了两遍"。这类错误没有任何行为测试会失败，
+  // 只能靠形状检查。扫描范围是仓库里所有受版本控制的 markdown。
+  const files = execFileSync('git', ['ls-files', '*.md'], { cwd: ROOT, encoding: 'utf8' })
+    .split('\n')
+    .filter(Boolean);
+  const dup = [];
+  for (const rel of files) {
+    const lines = read(rel).split('\n');
+    // 只数一级标题（行首单个 # + 空格），且跳过代码块内的 #
+    let inFence = false;
+    const h1 = [];
+    for (const line of lines) {
+      if (line.trimStart().startsWith('```')) inFence = !inFence;
+      if (!inFence && /^# \S/.test(line)) h1.push(line.trim());
+    }
+    if (h1.length > 1) dup.push(rel + ' -> ' + h1.join(' / '));
+  }
+  assert.deepEqual(dup, [], '这些 markdown 有重复的一级标题');
+});
+
+test('docs/TODO.md 头行的用例统计自洽', () => {
+  // 头行写的是「N 条：P pass / F fail / S skipped」。加固轮里这行被写成
+  // 251 条 / 248 pass / 2 skipped —— 加起来是 250，少了一个。三个数都是同一批
+  // 数字的一部分，自洽性可以离线校验，不需要真跑一遍。
+  const head = read('docs/TODO.md').split('\n').slice(0, 8).join('\n');
+  const m = head.match(/(\d+) 条：(\d+) pass \/ (\d+) fail \/ (\d+) skipped/);
+  assert.ok(m, 'TODO 头行没有可解析的用例统计');
+  const [total, pass, fail, skip] = m.slice(1).map(Number);
+  assert.equal(pass + fail + skip, total, '头行的 pass + fail + skipped 与总数不符');
 });

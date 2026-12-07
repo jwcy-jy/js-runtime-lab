@@ -54,6 +54,12 @@ All notable changes to this project are documented here. The format follows
   channel. `## Where to read what` at the top of the README turns the 700-line page into a table of
   entry points. `tests/unit/repo-hygiene.test.mjs` fails when any of it drifts — including when the
   spec count in `Quick start` stops matching the number of files in `tests/unit`.
+- **Two shape checks the suite was missing.** A duplicated `# heading` is invisible to every behaviour
+  test: this branch had pasted `# 待办与基线` twice at the top of `docs/TODO.md`, so the document opened
+  by saying its own name twice. `repo-hygiene` now walks every tracked `*.md` (fence-aware) and fails on
+  a second level-one heading. The same file also parses the `N 条：P pass / F fail / S skipped` line in
+  the TODO header and asserts `P + F + S === N` — the first draft of that line read 251 / 248 / 2, which
+  adds to 250, and nothing else in the repo would have noticed.
 - **Export inventories at the head of the two largest modules.** `packages/child-broker` (25 KB) and
   `packages/net-observer` (26 KB) each open with the list of what they export and which of those calls
   have side effects, so the invariants I1–I4 and the mode table are not buried behind 500 lines.

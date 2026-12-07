@@ -136,7 +136,14 @@ test('workspace 清单：npm 能解析本仓库的整张图（--dry-run --offlin
     'npm must be able to resolve the workspace graph without touching the network\n' +
       'stdout:\n' + r.stdout + '\nstderr:\n' + r.stderr,
   );
-  assert.match(r.stdout, /added 1\d packages/, 'expected every workspace package to be linked\n' + r.stdout);
+  // CI 先跑 npm ci，node_modules 已经在了，这时 --dry-run 只会说 "up to date"。
+  // 断言必须同时接受两种形态，否则「本地绿、CI 红」只是因为本地没装过。
+  // 真正的判据是退出码 0（整张图解析成功）+ 要么说了 added 1x packages，要么说了 up to date。
+  assert.match(
+    r.stdout,
+    /added 1\d packages|up to date/,
+    'expected npm to either link every workspace package or report the tree as already complete\n' + r.stdout,
+  );
 });
 
 test('workspace 清单：npm 拒绝 workspace:* —— 护栏自己要先能失败', async () => {

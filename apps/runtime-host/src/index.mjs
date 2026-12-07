@@ -247,7 +247,9 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       JRL_PROXY_OBSERVER: PROXY_OBSERVER,
       JRL_MAX_EVENTS: String(maxEvents),
       JRL_MAX_EVENT_BYTES: String(maxEventBytes),
-      JRL_TRACE_DIR: path.resolve(traceDir),
+      // 子进程看到的是暂存目录：bwrap 的 --bind 要求源目录已经存在，而最终名字
+      // 在 rename 之前根本不存在。三件套写完后整个目录改名，样本看到的路径也就跟着变了。
+      JRL_TRACE_DIR: path.resolve(staging),
       // P2/P4 网络观测：整段配置翻译成子进程可读的环境变量
       ...buildNetEnv(netCfg),
       // v2.0.0 子进程策略：同样只传策略，读写路径单独给
@@ -255,8 +257,8 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       JRL_PERMISSION_MODEL: rt.permissionModel === false ? '0' : '1',
       // 孙进程的可读面跟子进程一致：样本目录 + trace 目录 + observer 单文件。
       // 与 buildChildArgs 用同一份清单，两处漂移会让「子进程读不到、孙进程读得到」。
-      JRL_SPAWN_READ_PATHS: [path.dirname(sample), ...HARNESS_READ_PATHS, path.resolve(traceDir)].join(','),
-      JRL_SPAWN_WRITE_PATHS: path.resolve(traceDir),
+      JRL_SPAWN_READ_PATHS: [path.dirname(sample), ...HARNESS_READ_PATHS, path.resolve(staging)].join(','),
+      JRL_SPAWN_WRITE_PATHS: path.resolve(staging),
     });
 
     // 两道限额互不知情：broker 按 1 + maxSpawns x maxDepth 记账，Job Object 按
@@ -274,7 +276,7 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
 
     const sandboxResult = await runInSandbox({
       node,
-      args: buildChildArgs({ sample, traceDir, cfg }),
+      args: buildChildArgs({ sample, traceDir: staging, cfg }),
       timeoutMs: maxRuntimeMs,
       cancelFile,
       memoryLimitMb,
@@ -282,7 +284,9 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       env: childEnv,
       // 只有 bwrap provider 会读这两个：命名空间里唯一可写的是 trace 目录，
       // 网络整段切断。Job Object 侧忽略它们（Windows 由 net 钩子与权限模型承担）。
-      traceDir: path.resolve(traceDir),
+      // 必须是 staging：bwrap 用 --bind <src> <src>，src 不存在就直接失败，
+      // 而最终名字要到 publishStaging 才出现。
+      traceDir: path.resolve(staging),
       netMode: netCfg.mode || 'off',
     });
 

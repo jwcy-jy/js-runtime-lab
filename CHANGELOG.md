@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-07
+
 ### Added
 
 - **Entry points refuse samples outside `samples/`.** `scripts/run-one.mjs` and
@@ -583,7 +585,8 @@ First public release.
 - Secrets are never merged into the JSON config; `loadConfig()` exposes only masked values.
 - `.env`, `config/local.json`, keys, certificates, and generated traces are git-ignored and asserted by tests.
 
-[Unreleased]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/jwcy-jy/js-runtime-lab/compare/v1.1.0...v1.2.0

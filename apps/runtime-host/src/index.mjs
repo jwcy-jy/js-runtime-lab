@@ -8,10 +8,12 @@
 //  D-11 追加写污染 -> trace 三件套改为整文件覆写
 //  D-14 并发失控 -> 进程内并发闸门 maxConcurrency
 
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInSandbox, probeSandbox } from './sandbox/runner.mjs';
+// trace 三件套的暂存目录 + 原子发布 + SIGINT 清理（见 trace-dir.mjs 头注释）
+import { discardStaging, installStagingGuard, publishStaging, stagingDirFor } from './trace-dir.mjs';
 import { loadConfig as loadResolvedConfig } from '../../../packages/config-loader/src/index.mjs';
 // 取别名：本文件里 activeProcessLimit 已经是一个局部变量（Job Object 的进程上限），
 // 同名导入会被 TDZ 静默遮蔽，调用时报 not a function 而不是导入失败 —— 那种报错看不出根因。
@@ -224,10 +226,17 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
   const memoryLimitMb = rt.maxMemoryMb || 0;
   const activeProcessLimit = rt.maxProcesses || 0;
 
-  const eventsPath = path.join(traceDir, 'events.jsonl');
-  const summaryPath = path.join(traceDir, 'summary.json');
-  const resultPath = path.join(traceDir, 'result.json');
-  await mkdir(traceDir, { recursive: true });
+  // 三件套先写进 <traceDir>.partial，全部写完才 rename 成最终名字 ——
+  // 「目录存在」从此等价于「三件套齐全」。以前是 mkdir 之后逐个写，中途抛错就留下
+  // 一个空目录，下游按目录名遍历时会把"没写成"读成"样本什么都没干"（见 trace-dir.mjs）。
+  const staging = stagingDirFor(traceDir);
+  const eventsPath = path.join(staging, 'events.jsonl');
+  const summaryPath = path.join(staging, 'summary.json');
+  const resultPath = path.join(staging, 'result.json');
+  await mkdir(staging, { recursive: true });
+  // Ctrl-C 时清掉自己的暂存目录。正常结束（成功或失败）都要卸载，否则在长驻进程里
+  // 每跑一个任务就漏一对监听器。
+  const dropStagingGuard = installStagingGuard(staging);
 
   const release = await acquireSlot(maxConcurrency);
   try {
@@ -374,6 +383,8 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
     await writeFile(eventsPath, events.map((e) => JSON.stringify(e)).join('\n') + (events.length ? '\n' : ''), 'utf8');
     await writeFile(summaryPath, JSON.stringify(summary, null, 2) + '\n', 'utf8');
     await writeFile(resultPath, JSON.stringify(resultDoc, null, 2) + '\n', 'utf8');
+    // 三件套齐了才发布。这一步之前抛的任何异常都不会在 traces/ 留下可被当成 trace 的目录。
+    await publishStaging(staging, traceDir);
 
     log.info({ taskId, status, events: events.length, ms: summary.duration_ms, sandbox: sandboxResult.sandbox }, 'task done');
     return {
@@ -383,6 +394,10 @@ export async function runTask({ taskId, sample, envVersion, cfg, traceDir, logge
       stderr: sandboxResult.stderr || '',
     };
   } finally {
+    dropStagingGuard();
+    // 走到这里暂存目录还在，说明中途抛了错：收掉它，别留半成品。
+    // publishStaging 成功时它已经不在了，discardStaging 对不存在是静默的。
+    await discardStaging(staging);
     release();
   }
 }

@@ -14,6 +14,13 @@
 // node:https / node:dgram / node:dns / node:dns/promises 六个模块出口。这是应用与模块层的出口
 // 覆盖，不是物理或内核级隔离：样本用原生插件、子进程（child_process 留待 v2.0.0）、或已经拿到的
 // 原生句柄仍可绕开。所以它是观测与策略点，不是安全边界。
+//
+// 出口清单（这个模块对外只有两个名字）：
+//   NET_MODES            ['off','observe','block'] —— 模式是封闭词表，别处不再拼字符串
+//   installNetObserver   装 hook，返回卸载函数；副作用只发生在这一次调用里
+// 判定与错误形状在 ./policy.mjs（decide / normalizeHosts / buildBlockError / auditBlocked），
+// 模块级出口在 ./native.mjs（installNativeHooks / NATIVE_PROTOCOLS）。三个文件的分工是
+// 「装什么」「怎么判」「判给谁」——新增出口时先确认它属于哪一格，不要在图省事的地方加一层。
 
 import { Buffer } from 'node:buffer';
 import { performance as nativePerformance } from 'node:perf_hooks';

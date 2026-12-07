@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security report (private)
+    url: https://github.com/jwcy-jy/js-runtime-lab/security/advisories/new
+    about: Sandbox escapes and isolation-claim mismatches — please do not open a public issue.
+  - name: Running on Linux
+    url: https://github.com/jwcy-jy/js-runtime-lab/blob/main/docs/run-on-linux.md
+    about: What bubblewrap provides, and what each isolation face reads when it is missing.
+  - name: Platform support
+    url: https://github.com/jwcy-jy/js-runtime-lab/blob/main/docs/platforms.md
+    about: Which platforms have a provider, and what an unsupported one reports.

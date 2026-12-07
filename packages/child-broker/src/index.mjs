@@ -16,6 +16,17 @@
 //   I4 预算在 broker 记账，耗尽即拒，不依赖 OS 报错
 //
 // 这个文件只做「判定 + 构造」。真正的接线在 apps/runtime-host/src/child.mjs。
+//
+// 出口清单（这个模块对外只有这些名字，改签名前先看谁在用）：
+//   判定类   createDenial / isNodeExecutable / isFlagLike / sanitizeArgs
+//   构造类   buildSupervisedArgv / buildSandboxEnv / normalizeBrokerConfig
+//   握手类   createNonce / isHandshakeLine / waitForHandshake / HANDSHAKE_PREFIX
+//   限额类   activeProcessLimit
+//   接线类   installChildBroker（唯一有副作用的出口）
+//   常量     DENY_CODE / DENY_REASONS / DEFAULT_BROKER_CONFIG / ENV_ALLOW / ENV_NEVER
+//   preload  defaultPreloadUrl / preloadPathFromUrl
+// 除 installChildBroker 外全部是纯函数：给同样的输入就给同样的判定，不读盘不发包。
+// 想把某个判定挪出去时先回答一个问题：它是否仍然只依赖入参？否则 I1–I4 会跟着散架。
 
 import nodeChildProcess from 'node:child_process';
 import path from 'node:path';

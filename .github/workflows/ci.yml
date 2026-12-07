@@ -26,20 +26,27 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+          cache: npm
 
-      - name: Verify no secret path can be committed
-        run: node scripts/check-gitignore.mjs
+      # npm ci is the only step that proves the lockfile is installable.
+      # Without it, a manifest that cannot resolve (EUNSUPPORTEDPROTOCOL,
+      # a missing workspace, a bad range) stays invisible until someone
+      # clones the repo -- which is exactly what happened before 1.4.0.
+      - name: Install from the lockfile
+        run: npm ci --no-audit --no-fund
 
-      - name: Verify no third-party code or foreign licence slipped in
-        run: node scripts/check-licenses.mjs
-
-      - name: Verify the expected-failure declarations still hold
+      # lint = syntax + module size. It runs before the tests because a file
+      # that does not parse makes every later step report noise.
+      - name: Lint (syntax + module size)
         shell: bash
-        run: node scripts/check-expectations.mjs
+        run: npm run lint
 
-      - name: Unit tests
+      # npm test is the single source of truth for the three checks plus the
+      # unit tests. The individual commands used to be copied here, which meant
+      # adding a check to package.json silently left CI behind.
+      - name: Checks and unit tests
         shell: bash
-        run: node --test tests/unit/*.test.mjs
+        run: npm test
 
       # The demo is the only end-to-end signal, so it must not be able to
       # pass while the sandbox is broken. Windows runs the real Job Object

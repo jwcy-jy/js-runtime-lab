@@ -10,6 +10,22 @@ the suggested shims after a policy engine has reviewed them.
 Everything is traced, reproducible, and reviewable — the point is not to make a sample run by any means,
 but to produce an audit trail that says *why* each shim is needed and *who* approved it.
 
+## Where to read what
+
+This README is long because the guarantees are specific. If you only need one part:
+
+| If you want to know… | Read |
+|---|---|
+| whether it runs on your machine, and what "sandboxed" means there | [Which platforms have a provider](#which-platforms-have-a-provider), [docs/platforms.md](./docs/platforms.md) |
+| what each isolation face is actually enforced by | [Running on Linux](#running-on-linux), `summary.isolation` in any trace |
+| how a sample gets routed and run | [How it works](#how-it-works), [Usage](#usage) |
+| why a run exited 0/1/2/3/4 | [the exit table](#1-command-line) |
+| what the trace files contain | [Repository layout](#repository-layout), `packages/trace-schema` |
+| which escape attempts are covered by fixtures | [samples/authorized/README.md](./samples/authorized/README.md) |
+| what was designed, measured, and dropped | [Deliberately not built](#deliberately-not-built) |
+| how to report a containment bug | [SECURITY.md](./SECURITY.md) |
+| how to contribute | [CONTRIBUTING.md](./CONTRIBUTING.md) |
+
 ## How it works
 
 1. **Route** — a sample is dispatched by extension: `.js` / `.mjs` to the Node runtime, binaries and
@@ -56,7 +72,17 @@ node --version   # must print v22.x or newer
 ```
 
 `npm install` is optional — it links the workspace packages and downloads nothing — but it does
-resolve, offline, which `tests/unit/workspace-manifests.test.mjs` keeps true.
+resolve, offline, which `tests/unit/workspace-manifests.test.mjs` keeps true. `package-lock.json` is
+committed and `npm ci` is what CI runs, so a fresh clone installs from exactly the tree that passed:
+
+```bash
+npm ci            # offline-friendly: the lockfile pins 15 workspace links and no external package
+npm test          # check-gitignore + check-licenses + check-expectations + unit tests
+npm run lint      # every .mjs/.cjs parses; no module crosses the size ceiling
+```
+
+If `npm ci` reports `EUSAGE` the lockfile and `package.json` have drifted apart — that is a bug in
+the change, not a step to skip.
 
 If Node is not on `PATH`, or you keep several versions around, point the project at the right binary:
 
@@ -67,6 +93,25 @@ export JS_RUNTIME_NODE=/usr/local/bin/node
 # Windows PowerShell
 $env:JS_RUNTIME_NODE = 'C:/path/to/node22/node.exe'
 ```
+
+### Which platforms have a provider
+
+The boundary is provided by the OS, so it is not the same code on every platform. Ask the runtime
+rather than assuming; the answer is in the `supported` and `available` fields, and they are different
+questions — `supported` means *this platform has a path at all*, `available` means *that path works
+on this machine right now*:
+
+| Platform | Provider | `supported` | What `available: false` means |
+|---|---|---|---|
+| Windows | Job Object (`job-host.ps1`) | `true` | PowerShell or the job host could not start — read `reason` |
+| Linux | bubblewrap + cgroup v2 | `true` | bwrap missing, or the user scope refused — read `reason` |
+| macOS and anything else | none | `false` | there is no provider here, by design |
+
+A run on an unsupported platform does not silently degrade: `scripts/run-one.mjs` exits 4
+(`not_measurable`) because its declared predicates were never tested, and `scripts/run-demo.mjs`
+exits 1 unless `JLR_ALLOW_DEGRADED=1` says you want the degraded path. The trace still records
+`sandbox: unavailable` and a `sandbox_read_error`. Details:
+[docs/platforms.md](./docs/platforms.md).
 
 ### Running on Linux
 
@@ -97,7 +142,7 @@ JLR_ALLOW_DEGRADED=1 node scripts/run-demo.mjs  # only when bubblewrap is genuin
 ## Quick start
 
 ```bash
-# unit tests (226 specs across 26 files)
+# unit tests (251 specs across 29 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
@@ -108,6 +153,9 @@ node scripts/check-licenses.mjs
 
 # every manifest is resolvable by npm (offline, --dry-run; nothing is written)
 node --test tests/unit/workspace-manifests.test.mjs
+
+# every tracked .mjs/.cjs parses, and no module crosses the size ceiling
+npm run lint
 
 # end-to-end demo: route -> runtime -> trace -> analysis -> policy -> report
 node scripts/run-demo.mjs
@@ -679,6 +727,29 @@ contained by a Job Object plus Node's permission model plus the observer hooks, 
 escapes all three is a sample you should have run in a disposable VM. For genuinely untrusted code the
 answer is a different runtime (isolated-vm's separate V8 isolate, or a WASM sandbox), not another
 operating-system access restriction.
+
+Three smaller things were also considered and left out. They are listed here so nobody re-proposes
+them expecting a different answer:
+
+**A linter (eslint / oxlint / prettier).** The repository has no third-party dependencies and the
+lockfile is deliberately 15 workspace links long; adding a linter would put a few hundred packages
+behind a `npm ci` that currently finishes in about a second, and the rules that actually caught bugs
+here were about *shape* (a `fetch` that never checks `res.ok`, a constant reassigned, a module that
+outgrew its neighbours), not about style. `npm run lint` covers the part that machines can decide
+cheaply: `scripts/check-syntax.mjs` parses every tracked `.mjs`/`.cjs`, and
+`scripts/check-module-size.mjs` fails when a module crosses 28 KB (32 KB under `tests/`). Formatting is
+left to the author; the diff review is where it belongs.
+
+**Splitting `packages/child-broker` and `packages/net-observer`.** They are the two largest modules
+(25 KB and 26 KB) and both are single-concern by construction: one holds the child-process policy and
+the argv builder, the other holds the egress hooks. Splitting them would move the invariants I1–I4 and
+the mode table into a second file each, which is exactly where a reader stops reading. The size gate
+keeps them from growing further, and each file opens with an inventory of what it exports and what it
+promises.
+
+**Splitting this README.** It is one page because the claims depend on each other — the exit table
+means nothing without the declaration rules, and "sandboxed" means nothing without the platform table.
+The index above is the compromise: jump straight to the part you need instead of following six links.
 
 ## Scope and intended use
 

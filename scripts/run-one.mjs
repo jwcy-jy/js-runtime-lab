@@ -24,6 +24,8 @@ import { analyze } from '../apps/trace-analyzer/src/index.mjs';
 import { loadPolicy, reviewOutcome } from '../packages/policy-engine/src/index.mjs';
 import { renderReport } from '../apps/report-engine/src/index.mjs';
 import { decide } from '../apps/task-router/src/index.mjs';
+import { resolveSample } from './lib/sample-path.mjs';
+import { sweepStaleStaging } from '../apps/runtime-host/src/trace-dir.mjs';
 import {
   buildView,
   evaluate,
@@ -50,9 +52,13 @@ if (!positional.length) {
   process.exit(2);
 }
 
-const sample = path.resolve(ROOT, positional[0]);
-if (!fs.existsSync(sample)) {
-  console.error(TAG + ' sample not found: ' + sample);
+// 边界在 scripts/lib/sample-path.mjs：样本必须是 samples/ 下的真实路径。
+// 越界与不存在都归 2（用法错误），因为它们都不是"样本跑失败了"。
+let sample;
+try {
+  sample = resolveSample(ROOT, positional[0]);
+} catch (e) {
+  console.error(TAG + ' ' + e.message);
   process.exit(2);
 }
 
@@ -69,6 +75,11 @@ const route = decide(sample);
 console.log(TAG + ' sample        : ' + path.relative(ROOT, sample));
 console.log(TAG + ' route         : ' + route.engine + ' -> ' + route.label);
 console.log(TAG + ' env version   : ' + envVersion);
+
+// 上次被 kill 掉的那次可能留下 <trace>.partial。留着不会被人读错（名字不同），
+// 但会一直堆着 —— 这里清掉一分钟以前的，正在并发跑的（p01 的 4 路）不受影响。
+const swept = await sweepStaleStaging(path.join(ROOT, 'traces'));
+if (swept.length) console.log(TAG + ' swept         : ' + swept.length + ' stale .partial dir(s)');
 
 const taskId = 'one-' + path.basename(sample, path.extname(sample)) + '-' + Date.now();
 const traceDir = path.join(ROOT, 'traces', taskId);

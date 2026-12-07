@@ -1,0 +1,64 @@
+name: Bug report
+description: Something in the runtime, the trace, or the report is wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not report a sandbox escape or an isolation-claim mismatch here — use the private
+        channel described in SECURITY.md.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows (Job Object)
+        - Linux (bubblewrap)
+        - macOS / other (no provider)
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node version
+      description: Output of `node --version` (22 or newer is required)
+      placeholder: v22.11.0
+    validations:
+      required: true
+  - type: textarea
+    id: probe
+    attributes:
+      label: Sandbox probe output
+      description: |
+        Paste the result of:
+        `node -e "import('./apps/runtime-host/src/sandbox/runner.mjs').then(m => m.probeSandbox()).then(console.log)"`
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran, and what it printed.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected instead
+    validations:
+      required: true
+  - type: input
+    id: trace
+    attributes:
+      label: Trace directory
+      description: `traces/<taskId>` if the run got far enough to write one (never paste secrets from it)
+      placeholder: traces/one-read-navigator-1796620240873
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I ran `npm test` and it passes locally
+        - label: The sample in question is under `samples/` (the entry points reject anything else)

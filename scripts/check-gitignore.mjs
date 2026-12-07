@@ -47,6 +47,9 @@ const MUST_TRACK = [
   'README.md',
   'LICENSE',
   'package.json',
+  // lockfile 必须进版本库：它是 CI 上 npm ci 的唯一依据，
+  // 也是"这个仓库在某个 commit 上到底装了什么"的唯一记录。
+  'package-lock.json',
   'config/default.json',
   'config/local.example.json',
   'config/policy.json',

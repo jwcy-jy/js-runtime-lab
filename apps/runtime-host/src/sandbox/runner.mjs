@@ -28,6 +28,19 @@ const POWERSHELL = process.env.JRL_POWERSHELL || 'powershell.exe';
 
 let cachedAvailability = null;
 
+/**
+ * 这个平台上有没有可用的 provider（不管它此刻装没装）。
+ *
+ * 与 `available` 是两件事，混起来就会说错话：
+ *   macOS        -> supported: false, available: false  「这里没有这条路」
+ *   Linux 无 bwrap -> supported: true,  available: false  「这条路在，缺工具」
+ * 前者该去看 docs/platforms.md 换机器，后者装个包就行。只报一个布尔值时，
+ * 两种情况的输出一模一样，读的人只能猜。
+ */
+export function platformSupport(platform) {
+  return platform === 'win32' || platform === 'linux';
+}
+
 function readTextSafe(file) {
   return readFile(file, 'utf8').then((s) => s).catch(() => null);
 }
@@ -41,9 +54,11 @@ function readTextSafe(file) {
  */
 export async function probeSandbox() {
   if (cachedAvailability) return cachedAvailability;
+  const supported = platformSupport(process.platform);
   if (process.platform === 'linux') {
     const b = await probeBwrap();
     cachedAvailability = {
+      supported,
       available: b.available === true,
       provider: b.available ? 'bwrap' : 'none',
       version: b.version,
@@ -54,15 +69,16 @@ export async function probeSandbox() {
   }
   if (process.platform !== 'win32') {
     cachedAvailability = {
+      supported,
       available: false,
       provider: 'none',
-      reason: 'platform ' + process.platform + ' not supported',
+      reason: 'platform ' + process.platform + ' not supported (see docs/platforms.md)',
     };
     return cachedAvailability;
   }
   const hostOk = await readTextSafe(JOB_HOST).then((s) => s !== null);
   if (!hostOk) {
-    cachedAvailability = { available: false, reason: 'job-host.ps1 missing at ' + JOB_HOST };
+    cachedAvailability = { supported, available: false, provider: 'none', reason: 'job-host.ps1 missing at ' + JOB_HOST };
     return cachedAvailability;
   }
   const probe = await runRaw({
@@ -70,11 +86,12 @@ export async function probeSandbox() {
     timeoutMs: 20000,
   });
   if (!probe.spawned) {
-    cachedAvailability = { available: false, reason: 'powershell unreachable: ' + probe.error };
+    cachedAvailability = { supported, available: false, provider: 'none', reason: 'powershell unreachable: ' + probe.error };
   } else if (probe.exitCode !== 0) {
-    cachedAvailability = { available: false, reason: 'powershell probe exit=' + probe.exitCode };
+    cachedAvailability = { supported, available: false, provider: 'none', reason: 'powershell probe exit=' + probe.exitCode };
   } else {
     cachedAvailability = {
+      supported,
       available: true,
       provider: 'job-object',
       powershellVersion: (probe.stdout || '').trim(),

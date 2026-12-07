@@ -1,11 +1,10 @@
 # 待办与基线
 
-# 待办与基线
-
-最后更新：2026-12-07 · 基线 `main`（本轮的加固分支合入后为新的 main） · 单元测试 **251 条：248 pass / 0 fail / 2 skipped**（29 文件）。
-Linux 侧实测（Kali，bwrap 0.13.1 + cgroup v2）：**全部 pass、0 skip**，`run-demo` 严格模式退出 0、
-`run-one crash-tree` 退出 3、`mem-pressure` 判为 `expected_failure`。Windows 上那 2 条 skip 是 bwrap 端到端，
-没有命名空间可测 —— skip 不是通过，它只说明这一次没测。
+最后更新：2026-12-07 · 基线 `main` = `0408ef9` · 单元测试 **253 条：251 pass / 0 fail / 2 skipped**（29 文件）。
+Linux 侧实测来自 CI：run **47756935450**（sha `c309ff0`）的两格 ubuntu-latest 都是
+`tests 251 / pass 251 / skipped 0`，其中 `End-to-end demo (linux, bwrap…)` 也是 success（bwrap 真跑起来了）。
+那次之后又补了 2 条仓库卫生断言（重复一级标题 / TODO 头行算术），所以现在是 253 条。
+Windows 上那 2 条 skip 是 bwrap 端到端，没有命名空间可测 —— skip 不是通过，它只说明这一次没测。
 
 这份清单取代 `docs/IMPROVEMENT-PLAN-SANDBOX-EXCLUDED.md`（2026-11-10 的实测快照）。
 那份文档被 `.gitignore:51` 当作内部工作笔记忽略，**不在仓库里**，只在本机保留取证；

@@ -142,7 +142,7 @@ JLR_ALLOW_DEGRADED=1 node scripts/run-demo.mjs  # only when bubblewrap is genuin
 ## Quick start
 
 ```bash
-# unit tests (251 specs across 29 files)
+# unit tests (253 specs across 29 files)
 node --test tests/unit/*.test.mjs
 
 # secrets cannot be committed
